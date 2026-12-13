@@ -2,7 +2,10 @@
 // so they line up on every viewer's tile and on the streamer's real screen whatever the sizes are.
 // The desktop app's overlay (desktop/overlay.html) uses a copy of drawStrokes; keep the two in step.
 
-export const DRAW_COLORS = ['#ff3b3b', '#ffd23f', '#3ecf8e', '#4fc8ff', '#b86bff', '#ffffff'];
+export const DRAW_COLORS = ['#ff3b3b', '#ff8a3d', '#ffd23f', '#3ecf8e', '#4fc8ff', '#b86bff', '#ff4fd8', '#ffffff', '#111111'];
+// Brush sizes, relative to the video width (S / M / L / XL).
+export const DRAW_SIZES = [0.002, 0.004, 0.008, 0.015];
+export const ERASER_RADIUS = 0.02; // relative to the video width
 export const STROKE_LIFE_MS = 6000; // a stroke stays this long after it is finished…
 export const STROKE_FADE_MS = 1500; // …fading out during the last part
 export const STROKE_WIDTH = 0.004; // relative to the video width
@@ -13,6 +16,25 @@ export function containRect(boxW, boxH, videoW, videoH) {
   const scale = Math.min(boxW / videoW, boxH / videoH);
   const w = videoW * scale, h = videoH * scale;
   return { x: (boxW - w) / 2, y: (boxH - h) / 2, w, h };
+}
+
+// Does the eraser circle (center x,y; radius r; all relative to the video width, so aspect = w/h)
+// touch this stroke? Strokes are made of segments between their points.
+export function strokeHit(stroke, x, y, r, aspect = 16 / 9) {
+  const sx = (p) => p[0], sy = (p) => p[1] / aspect; // y scaled to width units
+  const cx = x, cy = y / aspect;
+  const reach = r + (stroke.w || STROKE_WIDTH) / 2;
+  const pts = stroke.pts;
+  for (let i = 0; i < pts.length; i++) {
+    const ax = sx(pts[i]), ay = sy(pts[i]);
+    const b = pts[i + 1] || pts[i];
+    const bx = sx(b), by = sy(b);
+    const dx = bx - ax, dy = by - ay;
+    const len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / len)) : 0;
+    if (Math.hypot(cx - (ax + t * dx), cy - (ay + t * dy)) <= reach) return true;
+  }
+  return false;
 }
 
 export function strokeAlpha(stroke, now) {

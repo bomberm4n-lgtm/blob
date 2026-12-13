@@ -55,6 +55,8 @@ function drawStrokes(rect, list, now) {
 window.blobOverlay.onMessage((m) => {
   if (m.t === 'drawclear') {
     for (const [id, s] of strokes) if (!m.from || s.from === m.from) strokes.delete(id);
+  } else if (m.t === 'drawerase') {
+    for (const id of m.ids || []) strokes.delete(id);
   } else if (m.t === 'draw') {
     let s = strokes.get(m.id);
     if (!s) strokes.set(m.id, (s = { id: m.id, from: m.from, c: m.c, w: m.w, pts: [], end: null }));

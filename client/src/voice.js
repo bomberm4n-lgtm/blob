@@ -3,7 +3,7 @@ import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, V
 import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
-import { STROKE_LIFE_MS, STROKE_WIDTH } from './draw';
+import { STROKE_LIFE_MS, STROKE_WIDTH, strokeHit } from './draw';
 
 const SETTINGS_KEY = 'blob_settings';
 const defaults = {
@@ -208,7 +208,7 @@ class VoiceManager {
         try {
           const m = JSON.parse(new TextDecoder().decode(payload));
           if (m.t === 'sound') this.playSoundLocal(m.url, m.vol, p?.identity);
-          if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm') && p) this.onDrawMessage(m, p.identity);
+          if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm' || m.t === 'drawerase') && p) this.onDrawMessage(m, p.identity);
           if (m.t === 'spk' && p) {
             this.spkCapable.add(p.identity);
             if (m.on) this.spk.set(p.identity, Date.now() + 1500); else this.spk.delete(p.identity);
@@ -533,6 +533,9 @@ class VoiceManager {
     if (m.t === 'drawclear') {
       const list = this.draws.get(m.s);
       if (list) for (const [id, s] of list) if (!m.from || s.from === m.from) list.delete(id);
+    } else if (m.t === 'drawerase') {
+      const list = this.draws.get(m.s);
+      for (const id of m.ids) list?.delete(id);
     } else {
       let list = this.draws.get(m.s);
       if (!list) this.draws.set(m.s, (list = new Map()));
@@ -541,8 +544,8 @@ class VoiceManager {
       if (Array.isArray(m.p)) s.pts.push(...m.p.filter((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite)).slice(0, 500));
       if (m.end) s.end = Date.now();
     }
-    // A clear keeps its own "from" (missing = clear everyone's); a stroke gets its author.
-    if (m.s === me) window.blobDesktop?.overlayDraw?.(m.t === 'drawclear' ? m : { ...m, from });
+    // A clear/erase keeps its own fields (clear without "from" = everyone's); a stroke gets its author.
+    if (m.s === me) window.blobDesktop?.overlayDraw?.(m.t === 'draw' ? { ...m, from } : m);
     this.scheduleDrawPrune();
   }
 
@@ -553,6 +556,13 @@ class VoiceManager {
     }
     if (typeof m.s !== 'string') return;
     if (m.t === 'drawclear' && !(from === m.s || m.from === from)) return; // only the streamer clears everyone's
+    if (m.t === 'drawerase') {
+      // Anyone erases their own strokes; the streamer erases anybody's on their stream.
+      const list = this.draws.get(m.s);
+      const ids = Array.isArray(m.ids) ? m.ids.filter((id) => from === m.s || list?.get(id)?.from === from) : [];
+      if (!ids.length) return;
+      m = { ...m, ids };
+    }
     if (m.t === 'draw' && from !== m.s && this.drawAllowed[m.s] === false) return;
     if (m.t === 'draw' && m.s === this.local?.identity && !(this.shareInfo?.allowDraw ?? true) && from !== m.s) return;
     this.applyDraw(m, from);
@@ -594,6 +604,22 @@ class VoiceManager {
     if (!out) return;
     this.flushStroke(id, true);
     this.applyDraw({ t: 'draw', s: out.streamer, id, end: true }, this.local.identity);
+  }
+
+  // Eraser: removes the strokes the circle touches that I'm allowed to erase. Returns how many.
+  eraseAt(streamer, x, y, radius, aspect) {
+    const me = this.local?.identity;
+    const list = this.draws.get(streamer);
+    if (!me || !list) return 0;
+    const ids = [];
+    for (const s of list.values()) {
+      if ((streamer === me || s.from === me) && strokeHit(s, x, y, radius, aspect)) ids.push(s.id);
+    }
+    if (!ids.length) return 0;
+    const msg = { t: 'drawerase', s: streamer, ids };
+    this.applyDraw(msg, me);
+    this.sendDrawMsg(msg);
+    return ids.length;
   }
 
   // Streamer clears everybody's drawings on their stream; a viewer clears only their own.

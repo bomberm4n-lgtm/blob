@@ -575,7 +575,15 @@ kbd { background: var(--bg-0); padding: 4px 10px; border-radius: 6px; font-famil
 .draw-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 .draw-layer.drawing { pointer-events: auto; cursor: crosshair; touch-action: none; }
 .stream-tile .tile-name, .stream-tile .stream-stats, .stream-tile .tile-controls { z-index: 2; }
-.draw-palette { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,.6); }
+.draw-toolbar { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; max-width: calc(100% - 16px); padding: 6px 8px; border-radius: 10px; background: rgba(0,0,0,.7); }
+.draw-tool, .draw-size { width: 30px; height: 30px; border-radius: 7px; border: 2px solid transparent; background: rgba(255,255,255,.08); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.draw-tool.sel, .draw-size.sel { border-color: var(--accent); background: rgba(255,255,255,.16); }
+.draw-size span { display: block; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
+.draw-sep { width: 1px; height: 22px; background: rgba(255,255,255,.2); }
+.eraser-icon { width: 16px; height: 11px; border-radius: 3px; background: linear-gradient(90deg, #ff8fb0 0 55%, #e9eef5 55%); transform: rotate(-30deg); box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.draw-custom { position: relative; overflow: hidden; background: conic-gradient(#ff3b3b, #ffd23f, #3ecf8e, #4fc8ff, #b86bff, #ff4fd8, #ff3b3b); }
+.draw-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; border: 0; padding: 0; }
+.draw-layer.erasing { cursor: none; }
 .draw-color { width: 20px; height: 20px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); cursor: pointer; padding: 0; }
 .draw-color.sel { border-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.6); }
 .tile-controls .icon-btn.on { color: var(--accent); }

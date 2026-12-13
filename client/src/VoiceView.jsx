@@ -4,12 +4,16 @@ import { Track } from 'livekit-client';
 import { voice } from './voice';
 import { Avatar, Icon, Slider, Tooltip, useVoice } from './ui';
 import { AvatarFx, ThemeLayers } from './Profile';
-import { DRAW_COLORS, containRect, drawStrokes } from './draw';
+import { DRAW_COLORS, DRAW_SIZES, ERASER_RADIUS, containRect, drawStrokes } from './draw';
 
 // Canvas over a stream's video: shows everyone's strokes and, in draw mode, records yours.
-export function DrawLayer({ streamer, drawing, color, tileRef }) {
+export function DrawLayer({ streamer, drawing, tool = 'pen', color, size, tileRef }) {
   const cv = useRef();
   const stroke = useRef(null);
+  const erasing = useRef(false);
+  const hover = useRef(null); // pointer position in canvas pixels, for the eraser circle
+  const toolRef = useRef(tool);
+  toolRef.current = drawing ? tool : null;
   useEffect(() => {
     let raf;
     const frame = () => {
@@ -26,6 +30,17 @@ export function DrawLayer({ streamer, drawing, color, tileRef }) {
           const r = containRect(w, h, video?.videoWidth, video?.videoHeight);
           drawStrokes(ctx, r, [...list.values()], Date.now());
         }
+        if (toolRef.current === 'eraser' && hover.current) {
+          const video = tileRef.current?.querySelector('video');
+          const r = containRect(w, h, video?.videoWidth, video?.videoHeight);
+          ctx.lineWidth = 2 * dpr;
+          ctx.strokeStyle = 'rgba(255,255,255,.9)';
+          ctx.fillStyle = 'rgba(255,255,255,.15)';
+          ctx.beginPath();
+          ctx.arc(hover.current[0] * dpr, hover.current[1] * dpr, ERASER_RADIUS * r.w, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
       raf = requestAnimationFrame(frame);
     };
@@ -33,6 +48,14 @@ export function DrawLayer({ streamer, drawing, color, tileRef }) {
     return () => cancelAnimationFrame(raf);
   }, [streamer, tileRef]);
 
+  const aspect = () => {
+    const video = tileRef.current?.querySelector('video');
+    return video?.videoWidth && video?.videoHeight ? video.videoWidth / video.videoHeight : 16 / 9;
+  };
+  const erase = (e) => {
+    const [x, y] = toNorm(e);
+    voice.eraseAt(streamer, x, y, ERASER_RADIUS, aspect());
+  };
   const toNorm = (e) => {
     const c = cv.current;
     const box = c.getBoundingClientRect();
@@ -46,22 +69,31 @@ export function DrawLayer({ streamer, drawing, color, tileRef }) {
     e.preventDefault();
     e.stopPropagation();
     cv.current.setPointerCapture(e.pointerId);
-    stroke.current = voice.startStroke(streamer, color);
+    if (tool === 'eraser') {
+      erasing.current = true;
+      erase(e);
+      return;
+    }
+    stroke.current = voice.startStroke(streamer, color, size);
     if (stroke.current) voice.addStrokePoints(stroke.current, [toNorm(e)]);
   };
   const move = (e) => {
+    const box = cv.current.getBoundingClientRect();
+    hover.current = [e.clientX - box.left, e.clientY - box.top];
+    if (erasing.current) return (e.getCoalescedEvents?.() || [e]).forEach(erase);
     if (!stroke.current) return;
     const pts = (e.getCoalescedEvents?.() || [e]).map(toNorm);
     voice.addStrokePoints(stroke.current, pts);
   };
   const up = () => {
+    erasing.current = false;
     if (!stroke.current) return;
     voice.endStroke(stroke.current);
     stroke.current = null;
   };
   return (
-    <canvas ref={cv} className={'draw-layer' + (drawing ? ' drawing' : '')}
-      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+    <canvas ref={cv} className={'draw-layer' + (drawing ? ' drawing' : '') + (drawing && tool === 'eraser' ? ' erasing' : '')}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => { hover.current = null; }}
       onClick={(e) => drawing && e.stopPropagation()} onDoubleClick={(e) => drawing && e.stopPropagation()} />
   );
 }
@@ -106,7 +138,11 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
   const ref = useRef();
   const [stats, setStats] = useState(null);
   const [drawing, setDrawing] = useState(false);
-  const [color, setColor] = useState(DRAW_COLORS[0]);
+  const [tool, setTool] = useState('pen');
+  const pref = v.settings.draw || {};
+  const color = pref.color || DRAW_COLORS[0];
+  const size = DRAW_SIZES.includes(pref.size) ? pref.size : DRAW_SIZES[1];
+  const setPref = (patch) => voice.saveSettings({ draw: { ...pref, ...patch } });
   const pub = p.getTrackPublication(Track.Source.ScreenShare);
   const track = pub?.track;
   const id = p.identity;
@@ -130,10 +166,26 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
   return (
     <div ref={ref} className={'tile stream-tile' + (focused ? ' focused' : '')} onDoubleClick={fullscreen} onClick={onFocus}>
       {track ? <VideoEl track={track} contain onStats={setStats} /> : <div className="tile-center muted">Loading stream…</div>}
-      {track && <DrawLayer streamer={id} drawing={drawing && voice.canDraw(id)} color={color} tileRef={ref} />}
+      {track && <DrawLayer streamer={id} drawing={drawing && voice.canDraw(id)} tool={tool} color={color} size={size} tileRef={ref} />}
       {drawing && voice.canDraw(id) && (
-        <div className="draw-palette" onClick={(e) => e.stopPropagation()}>
-          {DRAW_COLORS.map((c) => <button key={c} className={'draw-color' + (c === color ? ' sel' : '')} style={{ background: c }} onClick={() => setColor(c)} aria-label={'Color ' + c} />)}
+        <div className="draw-toolbar" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+          <Tooltip text="Brush" side="bottom"><button className={'draw-tool' + (tool === 'pen' ? ' sel' : '')} onClick={() => setTool('pen')} aria-label="Brush"><Icon name="edit" size={18} /></button></Tooltip>
+          <Tooltip text="Eraser" side="bottom"><button className={'draw-tool' + (tool === 'eraser' ? ' sel' : '')} onClick={() => setTool('eraser')} aria-label="Eraser"><span className="eraser-icon" /></button></Tooltip>
+          <span className="draw-sep" />
+          {DRAW_SIZES.map((s, i) => (
+            <Tooltip key={s} text={['Thin', 'Normal', 'Thick', 'Extra thick'][i]} side="bottom">
+              <button className={'draw-size' + (s === size ? ' sel' : '')} onClick={() => { setPref({ size: s }); setTool('pen'); }} aria-label={'Size ' + (i + 1)}>
+                <span style={{ width: 4 + i * 4, height: 4 + i * 4, background: color }} />
+              </button>
+            </Tooltip>
+          ))}
+          <span className="draw-sep" />
+          {DRAW_COLORS.map((c) => <button key={c} className={'draw-color' + (c === color ? ' sel' : '')} style={{ background: c }} onClick={() => { setPref({ color: c }); setTool('pen'); }} aria-label={'Color ' + c} />)}
+          <Tooltip text="Any color" side="bottom">
+            <label className={'draw-color draw-custom' + (!DRAW_COLORS.includes(color) ? ' sel' : '')} style={!DRAW_COLORS.includes(color) ? { background: color } : undefined}>
+              <input type="color" value={color} onChange={(e) => { setPref({ color: e.target.value }); setTool('pen'); }} />
+            </label>
+          </Tooltip>
         </div>
       )}
       <div className="tile-name"><span className="live-badge">LIVE</span> {user?.username}{isLocal && ' (you)'}</div>
