@@ -570,3 +570,14 @@ kbd { background: var(--bg-0); padding: 4px 10px; border-radius: 6px; font-famil
 .mic-badge.ok { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
 .mic-badge.warn { background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--yellow); }
 .mic-badge.bad { background: color-mix(in srgb, var(--red) 22%, transparent); color: var(--red); }
+
+/* Drawing on a stream */
+.draw-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.draw-layer.drawing { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.stream-tile .tile-name, .stream-tile .stream-stats, .stream-tile .tile-controls { z-index: 2; }
+.draw-palette { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 6px; padding: 6px; border-radius: 8px; background: rgba(0,0,0,.6); }
+.draw-color { width: 20px; height: 20px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); cursor: pointer; padding: 0; }
+.draw-color.sel { border-color: #fff; box-shadow: 0 0 0 2px rgba(0,0,0,.6); }
+.tile-controls .icon-btn.on { color: var(--accent); }
+.tile-controls .icon-btn:disabled { opacity: .35; cursor: not-allowed; }
+.tile-controls .draw-perm.off { color: var(--red); }

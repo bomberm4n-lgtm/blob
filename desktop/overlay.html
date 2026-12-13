@@ -1,0 +1,79 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<title>Blob drawing overlay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Shows viewers' drawings on top of the streamer's real screen. Click-through and excluded from the
+// screen capture (set in main.js), so viewers don't see each stroke twice.
+// drawStrokes/strokeAlpha are a copy of client/src/draw.js; keep the two in step.
+const LIFE = 6000, FADE = 1500, WIDTH = 0.004;
+const strokes = new Map();
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+function strokeAlpha(s, now) {
+  if (!s.end) return 1;
+  return Math.max(0, Math.min(1, (LIFE - (now - s.end)) / FADE));
+}
+function drawStrokes(rect, list, now) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const s of list) {
+    const a = strokeAlpha(s, now);
+    if (a <= 0 || !s.pts.length) continue;
+    const px = (p) => [rect.x + p[0] * rect.w, rect.y + p[1] * rect.h];
+    const width = Math.max(2, (s.w || WIDTH) * rect.w);
+    ctx.globalAlpha = a;
+    for (const [color, extra] of [['rgba(0,0,0,0.55)', 3], [s.c, 0]]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width + extra;
+      ctx.beginPath();
+      const [x0, y0] = px(s.pts[0]);
+      ctx.moveTo(x0, y0);
+      if (s.pts.length === 1) ctx.lineTo(x0 + 0.01, y0);
+      for (let i = 1; i < s.pts.length; i++) {
+        const [x1, y1] = px(s.pts[i - 1]);
+        const [x2, y2] = px(s.pts[i]);
+        ctx.quadraticCurveTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2);
+      }
+      const [xl, yl] = px(s.pts[s.pts.length - 1]);
+      ctx.lineTo(xl, yl);
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+window.blobOverlay.onMessage((m) => {
+  if (m.t === 'drawclear') {
+    for (const [id, s] of strokes) if (!m.from || s.from === m.from) strokes.delete(id);
+  } else if (m.t === 'draw') {
+    let s = strokes.get(m.id);
+    if (!s) strokes.set(m.id, (s = { id: m.id, from: m.from, c: m.c, w: m.w, pts: [], end: null }));
+    if (Array.isArray(m.p)) s.pts.push(...m.p);
+    if (m.end) s.end = Date.now();
+  }
+});
+
+function frame() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  ctx.clearRect(0, 0, w, h);
+  const now = Date.now();
+  for (const [id, s] of strokes) if (s.end && now - s.end > LIFE) strokes.delete(id);
+  drawStrokes({ x: 0, y: 0, w, h }, [...strokes.values()], now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -4,6 +4,67 @@ import { Track } from 'livekit-client';
 import { voice } from './voice';
 import { Avatar, Icon, Slider, Tooltip, useVoice } from './ui';
 import { AvatarFx, ThemeLayers } from './Profile';
+import { DRAW_COLORS, containRect, drawStrokes } from './draw';
+
+// Canvas over a stream's video: shows everyone's strokes and, in draw mode, records yours.
+export function DrawLayer({ streamer, drawing, color, tileRef }) {
+  const cv = useRef();
+  const stroke = useRef(null);
+  useEffect(() => {
+    let raf;
+    const frame = () => {
+      const c = cv.current;
+      if (c) {
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        const ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, w, h);
+        const list = voice.strokesOf(streamer);
+        if (list?.size && !voice.drawnByCapture(streamer)) {
+          const video = tileRef.current?.querySelector('video');
+          const r = containRect(w, h, video?.videoWidth, video?.videoHeight);
+          drawStrokes(ctx, r, [...list.values()], Date.now());
+        }
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [streamer, tileRef]);
+
+  const toNorm = (e) => {
+    const c = cv.current;
+    const box = c.getBoundingClientRect();
+    const video = tileRef.current?.querySelector('video');
+    const r = containRect(box.width, box.height, video?.videoWidth, video?.videoHeight);
+    const x = (e.clientX - box.left - r.x) / r.w, y = (e.clientY - box.top - r.y) / r.h;
+    return [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+  };
+  const down = (e) => {
+    if (!drawing || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cv.current.setPointerCapture(e.pointerId);
+    stroke.current = voice.startStroke(streamer, color);
+    if (stroke.current) voice.addStrokePoints(stroke.current, [toNorm(e)]);
+  };
+  const move = (e) => {
+    if (!stroke.current) return;
+    const pts = (e.getCoalescedEvents?.() || [e]).map(toNorm);
+    voice.addStrokePoints(stroke.current, pts);
+  };
+  const up = () => {
+    if (!stroke.current) return;
+    voice.endStroke(stroke.current);
+    stroke.current = null;
+  };
+  return (
+    <canvas ref={cv} className={'draw-layer' + (drawing ? ' drawing' : '')}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+      onClick={(e) => drawing && e.stopPropagation()} onDoubleClick={(e) => drawing && e.stopPropagation()} />
+  );
+}
 
 function VideoEl({ track, mirror, contain, onStats }) {
   const ref = useRef();
@@ -40,10 +101,12 @@ function VideoEl({ track, mirror, contain, onStats }) {
   return <video ref={ref} autoPlay playsInline muted className={(mirror ? 'mirror ' : '') + (contain ? 'contain' : '')} />;
 }
 
-function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
+export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
   const v = useVoice();
   const ref = useRef();
   const [stats, setStats] = useState(null);
+  const [drawing, setDrawing] = useState(false);
+  const [color, setColor] = useState(DRAW_COLORS[0]);
   const pub = p.getTrackPublication(Track.Source.ScreenShare);
   const track = pub?.track;
   const id = p.identity;
@@ -67,6 +130,12 @@ function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
   return (
     <div ref={ref} className={'tile stream-tile' + (focused ? ' focused' : '')} onDoubleClick={fullscreen} onClick={onFocus}>
       {track ? <VideoEl track={track} contain onStats={setStats} /> : <div className="tile-center muted">Loading stream…</div>}
+      {track && <DrawLayer streamer={id} drawing={drawing && voice.canDraw(id)} color={color} tileRef={ref} />}
+      {drawing && voice.canDraw(id) && (
+        <div className="draw-palette" onClick={(e) => e.stopPropagation()}>
+          {DRAW_COLORS.map((c) => <button key={c} className={'draw-color' + (c === color ? ' sel' : '')} style={{ background: c }} onClick={() => setColor(c)} aria-label={'Color ' + c} />)}
+        </div>
+      )}
       <div className="tile-name"><span className="live-badge">LIVE</span> {user?.username}{isLocal && ' (you)'}</div>
       {stats && stats.w > 0 && (
         <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
@@ -77,6 +146,17 @@ function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
             <Icon name="speaker" size={18} />
             <Slider value={(v.settings.streamVolumes[id] ?? 1) * 100} max={200} onChange={(x) => voice.setStreamVolume(id, x / 100)} />
           </div>
+        )}
+        <Tooltip text={!voice.canDraw(id) ? (isLocal ? 'Drawing is off' : 'The streamer turned drawing off') : drawing ? 'Stop drawing' : 'Draw on this screen'}>
+          <button className={'icon-btn' + (drawing && voice.canDraw(id) ? ' on' : '')} disabled={!voice.canDraw(id)} onClick={() => setDrawing(!drawing)}><Icon name="edit" /></button>
+        </Tooltip>
+        <Tooltip text={isLocal ? 'Clear all drawings' : 'Clear my drawings'}>
+          <button className="icon-btn" onClick={() => voice.clearDrawings(id)}><Icon name="trash" /></button>
+        </Tooltip>
+        {isLocal && (
+          <Tooltip text={v.shareInfo?.allowDraw !== false ? 'Viewers can draw: click to turn off' : 'Viewers can\'t draw: click to turn on'}>
+            <button className={'icon-btn draw-perm' + (v.shareInfo?.allowDraw !== false ? ' on' : ' off')} onClick={() => voice.setAllowDraw(v.shareInfo?.allowDraw === false)}><Icon name="people" /></button>
+          </Tooltip>
         )}
         {!isLocal && <Tooltip text="Stop watching"><button className="icon-btn" onClick={() => voice.watch(id, false)}><Icon name="close" /></button></Tooltip>}
         {isLocal && <Tooltip text="Stop streaming"><button className="icon-btn red" onClick={() => voice.stopScreenShare()}><Icon name="stop" /></button></Tooltip>}

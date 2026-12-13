@@ -1,5 +1,5 @@
 // Blob Desktop: opens the Blob server in a window and enables microphone, notifications and screen/PC audio capture.
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, shell, Menu, dialog, screen } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -29,6 +29,11 @@ app.commandLine.appendSwitch('enable-features', 'WebRtcAllowInputVolumeAdjustmen
 
 let win;
 let pendingSource = null; // { id, audio }
+let overlay = null; // drawing overlay over the shared screen
+function closeOverlay() {
+  if (overlay && !overlay.isDestroyed()) overlay.destroy();
+  overlay = null;
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -114,6 +119,31 @@ app.whenReady().then(() => {
       .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL(), appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null }));
   });
   ipcMain.handle('blob:select-source', (_e, id, audio) => { pendingSource = { id, audio }; return true; });
+
+  // Drawing overlay: transparent, click-through, always on top of the shared screen, and excluded from
+  // screen capture so viewers don't see their strokes twice.
+  ipcMain.handle('blob:overlay-open', async (_e, sourceId) => {
+    closeOverlay();
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    const src = sources.find((s) => s.id === sourceId);
+    const display = screen.getAllDisplays().find((d) => String(d.id) === String(src?.display_id)) || screen.getPrimaryDisplay();
+    overlay = new BrowserWindow({
+      ...display.bounds,
+      transparent: true, frame: false, resizable: false, movable: false, focusable: false,
+      skipTaskbar: true, hasShadow: false, fullscreenable: false, show: false,
+      webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true },
+    });
+    overlay.setIgnoreMouseEvents(true);
+    overlay.setAlwaysOnTop(true, 'screen-saver');
+    overlay.setContentProtection(true);
+    overlay.on('closed', () => { overlay = null; });
+    await overlay.loadFile(path.join(__dirname, 'overlay.html'));
+    overlay.setBounds(display.bounds);
+    overlay.showInactive();
+    return true;
+  });
+  ipcMain.handle('blob:overlay-draw', (_e, msg) => { overlay?.webContents.send('blob:overlay-msg', msg); return true; });
+  ipcMain.handle('blob:overlay-close', () => { closeOverlay(); return true; });
   ipcMain.handle('blob:get-server', () => serverUrl);
   ipcMain.handle('blob:set-server', (_e, url) => {
     const n = normalize(url);
@@ -150,4 +180,4 @@ function checkUpdates() {
   setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 30 * 60 * 1000);
 }
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { closeOverlay(); app.quit(); });

@@ -391,6 +391,7 @@ export function ShareModal({ onClose }) {
         </div>
         <div className="toggles">
           <Toggle label="Stream PC audio" checked={o.audio} onChange={(x) => setO({ ...o, audio: x })} />
+          <Toggle label="Let viewers draw on my screen" checked={o.allowDraw !== false} onChange={(x) => setO({ ...o, allowDraw: x })} />
         </div>
         <p className="muted small">
           Each viewer uses ~{estUpload} Mbps of your upload. If it stutters, lower the bitrate or FPS.

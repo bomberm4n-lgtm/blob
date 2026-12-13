@@ -3,6 +3,7 @@ import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, V
 import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
+import { STROKE_LIFE_MS, STROKE_WIDTH } from './draw';
 
 const SETTINGS_KEY = 'blob_settings';
 const defaults = {
@@ -19,7 +20,7 @@ const defaults = {
   streamVolumes: {}, // userId -> 0..2
   soundVolume: 0.6,
   pttEnabled: false, pttKey: 'KeyV',
-  share: { res: '1080', fps: 60, bitrate: 8, codec: 'h264', hint: 'motion', audio: true },
+  share: { res: '1080', fps: 60, bitrate: 8, codec: 'h264', hint: 'motion', audio: true, allowDraw: true },
 };
 
 function loadSettings() {
@@ -52,6 +53,11 @@ class VoiceManager {
   speaking = new Set();
   lkSpeaking = new Set(); // server-side detection (fallback)
   spk = new Map(); // identity -> expires at (ms) — instant detection sent by each client
+  draws = new Map(); // streamer identity -> Map(strokeId -> { id, from, c, w, pts: [[x, y]], end })
+  drawAllowed = {}; // streamer identity -> false when that streamer turned drawing off
+  drawOverlay = {}; // streamer identity -> true when their strokes are painted on their real screen (and so in the video)
+  overlayActive = false; // my own desktop overlay is up
+  drawOut = new Map(); // strokeId -> points not sent yet (batched ~every 40 ms)
   spkCapable = new Set(); // clients that send instant detection
   localSpeaking = false;
   inAway = false; // currently in the AWAY channel (forced mute + deafen)
@@ -180,7 +186,12 @@ class VoiceManager {
         this.audioEls.delete(track.sid);
         e();
       })
-      .on(RoomEvent.ParticipantConnected, (p) => { this.playUiSound('join'); this.applyVolume(p); e(); })
+      .on(RoomEvent.ParticipantConnected, (p) => {
+        this.playUiSound('join');
+        this.applyVolume(p);
+        if (this.shareInfo) this.sendDrawPerm(); // late joiners learn whether they may draw on my stream
+        e();
+      })
       .on(RoomEvent.ParticipantDisconnected, (p) => { this.watching.delete(p.identity); this.playUiSound('leave'); e(); })
       .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
         this.lkSpeaking = new Set(speakers.map((s) => s.identity));
@@ -197,6 +208,7 @@ class VoiceManager {
         try {
           const m = JSON.parse(new TextDecoder().decode(payload));
           if (m.t === 'sound') this.playSoundLocal(m.url, m.vol, p?.identity);
+          if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm') && p) this.onDrawMessage(m, p.identity);
           if (m.t === 'spk' && p) {
             this.spkCapable.add(p.identity);
             if (m.on) this.spk.set(p.identity, Date.now() + 1500); else this.spk.delete(p.identity);
@@ -447,7 +459,7 @@ class VoiceManager {
   async startScreenShare(opts) {
     if (!this.room) return;
     const o = { ...this.settings.share, ...opts };
-    this.saveSettings({ share: { res: o.res, fps: o.fps, bitrate: o.bitrate, codec: o.codec, hint: o.hint, audio: o.audio } });
+    this.saveSettings({ share: { res: o.res, fps: o.fps, bitrate: o.bitrate, codec: o.codec, hint: o.hint, audio: o.audio, allowDraw: o.allowDraw !== false } });
     const r = SHARE_RESOLUTIONS[o.res] || SHARE_RESOLUTIONS['1080'];
     const video = { frameRate: { ideal: o.fps, max: o.fps } };
     if (r.w) { video.width = { max: r.w }; video.height = { max: r.h }; }
@@ -488,9 +500,139 @@ class VoiceManager {
     }
     this.screenStream = stream;
     this.shareInfo = { ...o, actualW: vt.getSettings().width, actualH: vt.getSettings().height };
+    this.sendDrawPerm();
+    // Desktop app sharing a whole screen: show viewers' drawings on top of that real screen.
+    // Windows captures that transparent layer too (tested: it can't be excluded), so the strokes travel inside the
+    // video and viewers stop painting their own copy on top (see drawnByCapture).
+    if (window.blobDesktop?.overlayOpen && o.sourceId?.startsWith('screen')) {
+      window.blobDesktop.overlayOpen(o.sourceId).then(() => { this.overlayActive = true; this.sendDrawPerm(); this.emit(); }).catch(() => {});
+    }
     this.playUiSound('stream');
     this.pushState();
     this.emit();
+  }
+
+  // ---------- Drawing on a stream ----------
+  canDraw(streamer) {
+    if (!this.room) return false;
+    if (streamer === this.local?.identity) return !!this.shareInfo;
+    return this.drawAllowed[streamer] !== false;
+  }
+
+  strokesOf(streamer) {
+    return this.draws.get(streamer);
+  }
+
+  sendDrawMsg(msg) {
+    this.local?.publishData(new TextEncoder().encode(JSON.stringify(msg)), { reliable: true }).catch(() => {});
+  }
+
+  // Adds a message to the stroke store (and, if it's on my stream, to the desktop overlay).
+  applyDraw(m, from) {
+    const me = this.local?.identity;
+    if (m.t === 'drawclear') {
+      const list = this.draws.get(m.s);
+      if (list) for (const [id, s] of list) if (!m.from || s.from === m.from) list.delete(id);
+    } else {
+      let list = this.draws.get(m.s);
+      if (!list) this.draws.set(m.s, (list = new Map()));
+      let s = list.get(m.id);
+      if (!s) list.set(m.id, (s = { id: m.id, from, c: m.c, w: m.w || STROKE_WIDTH, pts: [], end: null }));
+      if (Array.isArray(m.p)) s.pts.push(...m.p.filter((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite)).slice(0, 500));
+      if (m.end) s.end = Date.now();
+    }
+    // A clear keeps its own "from" (missing = clear everyone's); a stroke gets its author.
+    if (m.s === me) window.blobDesktop?.overlayDraw?.(m.t === 'drawclear' ? m : { ...m, from });
+    this.scheduleDrawPrune();
+  }
+
+  onDrawMessage(m, from) {
+    if (m.t === 'drawperm') {
+      if (m.s === from) { this.drawAllowed[from] = m.on !== false; this.drawOverlay[from] = !!m.overlay; }
+      return this.emit();
+    }
+    if (typeof m.s !== 'string') return;
+    if (m.t === 'drawclear' && !(from === m.s || m.from === from)) return; // only the streamer clears everyone's
+    if (m.t === 'draw' && from !== m.s && this.drawAllowed[m.s] === false) return;
+    if (m.t === 'draw' && m.s === this.local?.identity && !(this.shareInfo?.allowDraw ?? true) && from !== m.s) return;
+    this.applyDraw(m, from);
+  }
+
+  startStroke(streamer, color, width = STROKE_WIDTH) {
+    if (!this.canDraw(streamer)) return null;
+    const id = this.local.identity + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const msg = { t: 'draw', s: streamer, id, c: color, w: width, p: [] };
+    this.applyDraw(msg, this.local.identity);
+    this.drawOut.set(id, { streamer, color, width, pts: [], first: true });
+    return id;
+  }
+
+  addStrokePoints(id, pts) {
+    const out = this.drawOut.get(id);
+    if (!out) return;
+    const rounded = pts.map(([x, y]) => [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000]);
+    this.applyDraw({ t: 'draw', s: out.streamer, id, p: rounded }, this.local.identity);
+    out.pts.push(...rounded);
+    if (!out.timer) out.timer = setTimeout(() => this.flushStroke(id), 40);
+  }
+
+  flushStroke(id, end = false) {
+    const out = this.drawOut.get(id);
+    if (!out) return;
+    clearTimeout(out.timer);
+    out.timer = null;
+    if (!out.pts.length && !end && !out.first) return;
+    const msg = { t: 'draw', s: out.streamer, id, p: out.pts.splice(0) };
+    if (out.first) { msg.c = out.color; msg.w = out.width; out.first = false; }
+    if (end) msg.end = true;
+    this.sendDrawMsg(msg);
+    if (end) this.drawOut.delete(id);
+  }
+
+  endStroke(id) {
+    const out = this.drawOut.get(id);
+    if (!out) return;
+    this.flushStroke(id, true);
+    this.applyDraw({ t: 'draw', s: out.streamer, id, end: true }, this.local.identity);
+  }
+
+  // Streamer clears everybody's drawings on their stream; a viewer clears only their own.
+  clearDrawings(streamer) {
+    const me = this.local?.identity;
+    const msg = streamer === me ? { t: 'drawclear', s: streamer } : { t: 'drawclear', s: streamer, from: me };
+    this.applyDraw(msg, me);
+    this.sendDrawMsg(msg);
+  }
+
+  setAllowDraw(on) {
+    this.saveSettings({ share: { ...this.settings.share, allowDraw: on } });
+    if (this.shareInfo) this.shareInfo = { ...this.shareInfo, allowDraw: on };
+    if (!on && this.local) this.clearDrawings(this.local.identity);
+    this.sendDrawPerm();
+    this.emit();
+  }
+
+  sendDrawPerm() {
+    if (!this.local) return;
+    this.sendDrawMsg({ t: 'drawperm', s: this.local.identity, on: !!this.shareInfo && this.shareInfo.allowDraw !== false, overlay: !!this.shareInfo && this.overlayActive });
+  }
+
+  // True when a stream's strokes are already inside its video (painted on the streamer's real screen).
+  drawnByCapture(streamer) {
+    return streamer === this.local?.identity ? this.overlayActive : !!this.drawOverlay[streamer];
+  }
+
+  scheduleDrawPrune() {
+    if (this.drawPruneTimer) return;
+    this.drawPruneTimer = setInterval(() => {
+      const now = Date.now();
+      let left = 0;
+      for (const list of this.draws.values()) {
+        for (const [id, s] of list) if (s.end && now - s.end > STROKE_LIFE_MS) list.delete(id);
+        left += list.size;
+      }
+      if (!left) { clearInterval(this.drawPruneTimer); this.drawPruneTimer = null; }
+    }, 1000);
   }
 
   async stopScreenShare() {
@@ -501,6 +643,10 @@ class VoiceManager {
     this.screenStream?.getTracks().forEach((t) => t.stop());
     this.screenStream = null;
     this.shareInfo = null;
+    this.overlayActive = false;
+    this.draws.delete(this.local?.identity);
+    this.sendDrawPerm();
+    window.blobDesktop?.overlayClose?.().catch(() => {});
     this.pushState();
     this.emit();
   }
@@ -594,6 +740,13 @@ class VoiceManager {
     this.screenStream?.getTracks().forEach((t) => t.stop());
     this.screenStream = null;
     this.shareInfo = null;
+    this.draws.clear();
+    this.drawAllowed = {};
+    this.drawOverlay = {};
+    this.overlayActive = false;
+    for (const out of this.drawOut.values()) clearTimeout(out.timer);
+    this.drawOut.clear();
+    window.blobDesktop?.overlayClose?.().catch(() => {});
     for (const el of this.audioEls.values()) el.remove();
     this.audioEls.clear();
     this.watching.clear();
