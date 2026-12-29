@@ -163,7 +163,7 @@ function rateLimit(req, res, next) {
   attempts.set(ip, a);
   next();
 }
-app.use(['/api/login', '/api/register'], rateLimit);
+app.use(['/api/login', '/api/register', '/api/me/password'], rateLimit);
 
 app.use(express.json({ limit: '1mb' }));
 app.use('/uploads', express.static(uploadDir, { maxAge: '7d' }));
@@ -232,6 +232,19 @@ app.patch('/api/me', auth, (req, res) => {
   if (typeof status === 'string') db.prepare('UPDATE users SET status=? WHERE id=?').run(status.slice(0, 80), req.uid);
   if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) db.prepare('UPDATE users SET color=? WHERE id=?').run(color, req.uid);
   broadcastRelated(req.uid, { t: 'refresh' });
+  res.json({ ok: true });
+});
+
+app.post('/api/me/password', auth, (req, res) => {
+  const { current, password } = req.body || {};
+  if (typeof current !== 'string' || typeof password !== 'string') return fail(res, 400, 'Fill in both passwords');
+  if (password.length < 4) return fail(res, 400, 'Password too short');
+  const u = db.prepare('SELECT pass FROM users WHERE id=?').get(req.uid);
+  // 403, not 401: the client treats a 401 as an expired session and logs out.
+  if (!checkPass(current, u.pass)) return fail(res, 403, 'Current password is wrong');
+  db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(password), req.uid);
+  // Other devices have to log in again; this one stays.
+  db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(req.uid, req.headers.authorization.replace('Bearer ', ''));
   res.json({ ok: true });
 });
 

@@ -121,7 +121,37 @@ function ProfileTab({ me }) {
           <button className="btn primary" onClick={save}>Save changes</button>
         </div>
       </div>
+      <PasswordForm />
     </>
+  );
+}
+
+function PasswordForm() {
+  const [current, setCurrent] = useState('');
+  const [password, setPassword] = useState('');
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api('/api/me/password', { method: 'POST', body: { current, password } });
+      setCurrent(''); setPassword('');
+      setMsg({ ok: true, text: 'Password changed!' });
+    } catch (x) { setMsg({ text: x.message }); }
+    setBusy(false);
+  };
+  return (
+    <form className="profile-card" style={{ marginTop: 16 }} onSubmit={submit}>
+      <div className="profile-fields">
+        <h3>Change password</h3>
+        <label>Current password<input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required /></label>
+        <label>New password<input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={4} required /></label>
+        {msg && <div role="status" style={{ color: msg.ok ? '#3ecf8e' : '#ff6b6b' }}>{msg.text}</div>}
+        <button className="btn primary" disabled={busy}>Change password</button>
+      </div>
+    </form>
   );
 }
 
