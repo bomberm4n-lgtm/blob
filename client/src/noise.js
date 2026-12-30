@@ -98,12 +98,16 @@ export class BlobMicProcessor {
       const check = createVoiceCheck(an, { need: 3, of: 5 }); // stricter than the ring: it decides what others hear
       const autoThr = createAutoThreshold();
       let lastVoice = 0;
+      let lastSure = -1e9;
       let open = false;
       this.vadTimer = setInterval(() => {
-        const { db, voice } = check();
+        const { db, voice, maybe } = check();
         const thr = autoThr(db);
         const now = performance.now();
-        if (voice && db > Math.min(thr, -45)) lastVoice = now;
+        if (db > Math.min(thr, -45)) {
+          if (voice) lastVoice = lastSure = now;
+          else if (maybe && now - lastSure < 1500) lastVoice = now; // mid-sentence: accept weaker evidence
+        }
         const want = now - lastVoice < 600; // keep open through pauses, weak words and long "ssss"
         if (want !== open) {
           open = want;
@@ -148,12 +152,35 @@ export class BlobMicProcessor {
 // Is this sound a human voice? Voice concentrates its energy in 250–3500 Hz and is tonal (harmonic);
 // fans, wind, breathing and sniffs are spread-out noise. Measured on test audio: voice ~71% of loud frames,
 // fan 7%, wind 8%, sniff 0%. Requiring 2 of the last 3 frames removes the stray false positives.
+// A deep voice close to the mic has most of its energy BELOW 250 Hz, so with less than half in the band the frame
+// also counts when it repeats at a human pitch (60-400 Hz). "maybe" is the same without the pitch proof: only good
+// for keeping an already open gate open. Just lowering the 0.5 limit would let wind and mic puffs through.
 export function createVoiceCheck(analyser, { need = 2, of = 3 } = {}) {
   const fd = new Float32Array(analyser.frequencyBinCount);
   const td = new Float32Array(analyser.fftSize);
   const binHz = analyser.context.sampleRate / analyser.fftSize;
   const lo = Math.round(250 / binHz), hi = Math.round(3500 / binHz), top = Math.min(fd.length, Math.round(8000 / binHz));
-  const recent = [];
+  const recent = [], soft = [];
+  // How strongly the frame repeats at a human pitch, 0..1 (autocorrelation at 1/8 of the sample rate).
+  const small = new Float32Array(td.length >> 3);
+  const pitch = () => {
+    const n = small.length, rate = analyser.context.sampleRate / 8;
+    let mean = 0;
+    for (let i = 0; i < n; i++) {
+      let sum = 0;
+      for (let k = 0; k < 8; k++) sum += td[i * 8 + k];
+      small[i] = sum / 8;
+      mean += small[i] / n;
+    }
+    for (let i = 0; i < n; i++) small[i] -= mean;
+    let best = 0;
+    for (let lag = Math.floor(rate / 400); lag <= Math.ceil(rate / 60) && lag < n - 24; lag++) {
+      let c = 0, a = 1e-12, b = 1e-12;
+      for (let i = 0; i + lag < n; i++) { c += small[i] * small[i + lag]; a += small[i] ** 2; b += small[i + lag] ** 2; }
+      best = Math.max(best, c / Math.sqrt(a * b));
+    }
+    return best;
+  };
   return () => {
     analyser.getFloatTimeDomainData(td);
     let e = 0;
@@ -166,10 +193,12 @@ export function createVoiceCheck(analyser, { need = 2, of = 3 } = {}) {
       tot += p;
       if (k >= lo && k <= hi) { band += p; ls += Math.log(p + 1e-20); am += p; cnt++; }
     }
-    const frameVoice = band / (tot || 1) > 0.5 && Math.exp(ls / cnt) / (am / cnt + 1e-20) < 0.15;
-    recent.push(frameVoice);
-    if (recent.length > of) recent.shift();
-    return { db, voice: recent.filter(Boolean).length >= need };
+    const share = band / (tot || 1);
+    const frameMaybe = share > 0.15 && Math.exp(ls / cnt) / (am / cnt + 1e-20) < 0.15;
+    recent.push(frameMaybe && (share > 0.5 || pitch() > 0.8));
+    soft.push(frameMaybe);
+    if (recent.length > of) { recent.shift(); soft.shift(); }
+    return { db, voice: recent.filter(Boolean).length >= need, maybe: soft.filter(Boolean).length >= need };
   };
 }
 
