@@ -3,6 +3,7 @@ import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, V
 import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
+import { preferHardwareH264 } from './hwCodec';
 import { STROKE_LIFE_MS, STROKE_WIDTH, strokeHit } from './draw';
 
 const SETTINGS_KEY = 'blob_settings';
@@ -474,6 +475,7 @@ class VoiceManager {
     const vt = stream.getVideoTracks()[0];
     vt.contentHint = o.hint === 'detail' ? 'detail' : 'motion';
     vt.addEventListener('ended', () => this.stopScreenShare());
+    if (o.codec === 'h264') preferHardwareH264(vt);
     const maxBitrate = Math.round(o.bitrate * 1_000_000);
     await this.local.publishTrack(vt, {
       source: Track.Source.ScreenShare,

@@ -331,10 +331,10 @@ function Toggle({ label, checked, onChange, disabled }) {
 // ---------- Screen share ----------
 const FPS = [5, 15, 30, 60, 90, 120, 144, 165, 240];
 const CODECS = [
-  ['h264', 'H.264 (most compatible, uses the GPU)'],
-  ['vp8', 'VP8'],
-  ['vp9', 'VP9 (best quality per Mbps)'],
-  ['av1', 'AV1 (best overall, needs a recent PC)'],
+  ['h264', 'H.264 (recommended, uses the GPU)'],
+  ['vp8', 'VP8 (uses the CPU)'],
+  ['vp9', 'VP9 (sharper, but heavy on the CPU)'],
+  ['av1', 'AV1 (sharpest, very heavy without an RTX 40 or newer)'],
 ];
 
 export function ShareModal({ onClose }) {

@@ -119,7 +119,9 @@ function VideoEl({ track, mirror, contain, onStats }) {
       const s = { w: el.videoWidth, h: el.videoHeight, fps, mbps: track?.currentBitrate ? (track.currentBitrate / 1e6).toFixed(1) : null };
       // For the streamer: show what is ACTUALLY being sent and what is limiting it.
       if (track?.getSenderStats) {
-        track.getSenderStats().then((arr) => {
+        Promise.all([track.getSenderStats(), track.sender?.getStats().catch(() => null)]).then(([arr, raw]) => {
+          // Is the graphics card encoding, or the CPU (which fights the game)?
+          raw?.forEach((x) => { if (x.type === 'outbound-rtp' && x.encoderImplementation) s.gpu = !!x.powerEfficientEncoder; });
           const st = Array.isArray(arr) ? arr[0] : arr;
           if (st?.frameWidth) { s.w = st.frameWidth; s.h = st.frameHeight; }
           if (st?.framesPerSecond != null) s.fps = Math.round(st.framesPerSecond);
@@ -190,7 +192,7 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
       )}
       <div className="tile-name"><span className="live-badge">LIVE</span> {user?.username}{isLocal && ' (you)'}</div>
       {stats && stats.w > 0 && (
-        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
+        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
       )}
       <div className="tile-controls" onClick={(e) => e.stopPropagation()}>
         {!isLocal && (
