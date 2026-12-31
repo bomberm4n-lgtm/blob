@@ -91,6 +91,7 @@ export class BlobMicProcessor {
       node.connect(an);
       const delay = ctx.createDelay(0.2);
       delay.delayTime.value = 0.04;
+      this.gateOpen = false; // read by the speaking light
       const vgate = ctx.createGain();
       vgate.gain.value = 0;
       node.connect(delay).connect(vgate);
@@ -110,7 +111,7 @@ export class BlobMicProcessor {
         }
         const want = now - lastVoice < 600; // keep open through pauses, weak words and long "ssss"
         if (want !== open) {
-          open = want;
+          open = this.gateOpen = want;
           const t = ctx.currentTime;
           vgate.gain.cancelScheduledValues(t);
           vgate.gain.setTargetAtTime(open ? 1 : 0, t, open ? 0.005 : 0.06); // softer close
@@ -130,6 +131,7 @@ export class BlobMicProcessor {
     node.connect(dest);
     this.processedTrack = dest.stream.getAudioTracks()[0];
     if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    this.onRebuilt?.(); // the output track is a new one: whoever listens to it must switch over
   }
 
   setGain(v) {
@@ -138,6 +140,7 @@ export class BlobMicProcessor {
 
   async destroy() {
     clearInterval(this.vadTimer);
+    this.gateOpen = undefined;
     try { this.rnnoise?.destroy?.(); } catch { /* ignore */ }
     this.rnnoise = null;
     try { this.dfn?.disconnect(); } catch { /* ignore */ }
@@ -217,9 +220,10 @@ export function createAutoThreshold(windowSize = 150) {
 
 // thresholdDb can be a number or a function (read on every check, so slider changes apply instantly).
 // auto(): when true, the threshold comes from the noise-floor tracker instead.
-// Turns on only for voice; while you're talking it stays on through consonants and short gaps
-// (loud enough + voice heard in the last 600 ms), then turns off ~120 ms after you go quiet.
-export function startSpeakingDetector(mediaStreamTrack, onChange, { thresholdDb = -50, releaseMs = 120, auto = () => false } = {}) {
+// gate(): whether the voice-only gate is letting the mic through right now (undefined = that gate is off).
+// With the gate, the light simply follows it, so it's on exactly when others can hear you. Without it, the light needs
+// a voice in the last 0.8 s. Either way it stays on between words and turns off ~0.6 s after you go quiet.
+export function startSpeakingDetector(mediaStreamTrack, onChange, { thresholdDb = -50, releaseMs = 600, auto = () => false, gate = () => undefined } = {}) {
   const limit = typeof thresholdDb === 'function' ? thresholdDb : () => thresholdDb;
   const autoThr = createAutoThreshold();
   let warm = 0; // ignore the first ~0.3 s while the noise level is being learned
@@ -230,7 +234,7 @@ export function startSpeakingDetector(mediaStreamTrack, onChange, { thresholdDb 
   ctx.createMediaStreamSource(new MediaStream([mediaStreamTrack])).connect(an);
   const check = createVoiceCheck(an);
   let on = false;
-  let lastLoud = 0;
+  let lastLoud = -1e9;
   let lastVoice = -1e9;
   const id = setInterval(() => {
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -238,12 +242,11 @@ export function startSpeakingDetector(mediaStreamTrack, onChange, { thresholdDb 
     const now = performance.now();
     const a = autoThr(db);
     warm++;
-    const loud = db > (auto() ? (warm < 15 ? Infinity : a) : limit());
+    // Capped at -45: when someone talks without pausing, the "noise level" climbs up to their own voice.
+    const loud = db > (auto() ? (warm < 15 ? Infinity : Math.min(a, -45)) : limit());
     if (loud) lastLoud = now;
     if (loud && voice) lastVoice = now;
-    // In the middle of a sentence (voice in the last 0.8 s), bridge the gaps between words (~280 ms).
-    const midSentence = now - lastVoice < 800;
-    const next = now - lastVoice < releaseMs || (midSentence && now - lastLoud < 280);
+    const next = (gate() ?? now - lastVoice < 800) && now - lastLoud < releaseMs;
     if (next !== on) { on = next; onChange(on); }
   }, 20);
   return () => { clearInterval(id); ctx.close().catch(() => {}); if (on) onChange(false); };

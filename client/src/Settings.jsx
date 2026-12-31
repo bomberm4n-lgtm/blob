@@ -282,6 +282,16 @@ function VoiceTab() {
           {cams.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label || 'Camera'}</option>)}
         </select>
       </label>
+
+      <div className="divider" />
+      <h3>Connection drops</h3>
+      <p className="muted small">Whose connection dropped during your calls. A frozen computer means it was too busy or asleep.</p>
+      {v.connLog.length === 0 && <p className="small">No drops so far.</p>}
+      {v.connLog.map((c, i) => (
+        <div key={c.at + '-' + i} className="small">
+          {new Date(c.at).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · <b>{c.name || 'Someone'}</b>: {c.lost ? 'lost the call and came back' : 'connection dropped'} ({c.secs} s){c.frozen > 0 && `, computer froze for ${c.frozen} s`}
+        </div>
+      ))}
     </>
   );
 }

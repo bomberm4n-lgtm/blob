@@ -1,5 +1,5 @@
 // Manages the voice connection (LiveKit): microphone, screen, camera, soundboard and per-user volumes.
-import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, VideoPresets } from 'livekit-client';
+import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, VideoPresets, DisconnectReason } from 'livekit-client';
 import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
@@ -7,6 +7,8 @@ import { preferHardwareH264 } from './hwCodec';
 import { STROKE_LIFE_MS, STROKE_WIDTH, strokeHit } from './draw';
 
 const SETTINGS_KEY = 'blob_settings';
+const CONN_LOG_KEY = 'blob_conn_log';
+const loadConnLog = () => { try { const l = JSON.parse(localStorage.getItem(CONN_LOG_KEY)); return Array.isArray(l) ? l : []; } catch { return []; } };
 const defaults = {
   inputDevice: '', outputDevice: '', videoDevice: '',
   noise: 'deepfilter', // 'deepfilter' | 'rnnoise' | 'browser' | 'off'
@@ -66,6 +68,8 @@ class VoiceManager {
   joinedAt = null; // when this call started (for the call timer)
   lastActivity = Date.now(); // last time we talked or touched the app (for the AWAY channel)
   watching = new Set(); // userIds whose screens I'm watching
+  rejoinToken = 0; // changes whenever the user joins or leaves by hand, which cancels an automatic rejoin
+  connLog = loadConnLog(); // recent connection drops, mine and other people's: [{ id, name, at, secs, frozen, lost }]
   settings = loadSettings();
   ping = null;
   error = null;
@@ -104,15 +108,17 @@ class VoiceManager {
   }
 
   // isAway: the AWAY channel — you're fully muted AND deafened there; going back to any other channel restores both.
-  async join(channelId, serverId, isAway = false) {
+  // auto: called by autoRejoin, not by the user.
+  async join(channelId, serverId, isAway = false, auto = false) {
     if (this.channelId === channelId && this.room) return;
+    const rejoin = this.rejoinToken;
     const wasAway = this.inAway;
     this.inAway = isAway;
     if (isAway) { this.muted = true; this.deafened = true; }
     else if (wasAway) { this.muted = false; this.deafened = false; }
     // Switching rooms: play a "leaving" swoop now; the join chime plays once the new room connects.
     if (this.channelId && this.channelId !== channelId) this.playUiSound('switch');
-    await this.leave(true);
+    await this.leave(true, auto);
     this.channelId = channelId;
     this.serverId = serverId;
     this.status = 'connecting';
@@ -121,6 +127,7 @@ class VoiceManager {
     try {
       if (this.settings.noise === 'deepfilter') preloadDeepFilter(); // download the AI model while connecting
       const { token, url } = await api('/api/voice/token?channelId=' + channelId);
+      if (auto && rejoin !== this.rejoinToken) return; // hung up or joined something else meanwhile
       const room = new Room({
         adaptiveStream: false,
         dynacast: true,
@@ -152,7 +159,8 @@ class VoiceManager {
     } catch (e) {
       console.error(e);
       this.error = 'Failed to connect to voice: ' + (e.message || e);
-      await this.leave(true);
+      if (auto && rejoin !== this.rejoinToken) return;
+      await this.leave(true, auto);
       this.error = 'Failed to connect to voice: ' + (e.message || e);
       this.emit();
     }
@@ -193,7 +201,13 @@ class VoiceManager {
         if (this.shareInfo) this.sendDrawPerm(); // late joiners learn whether they may draw on my stream
         e();
       })
-      .on(RoomEvent.ParticipantDisconnected, (p) => { this.watching.delete(p.identity); this.playUiSound('leave'); e(); })
+      .on(RoomEvent.ParticipantDisconnected, (p) => {
+        // LiveKit also says "everybody left" when MY connection drops and comes back. Forgetting the streams I was
+        // watching here used to close them for good, so only forget someone who stays away.
+        setTimeout(() => { if (!this.room?.remoteParticipants.has(p.identity)) this.watching.delete(p.identity); }, 120_000);
+        this.playUiSound('leave');
+        e();
+      })
       .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
         this.lkSpeaking = new Set(speakers.map((s) => s.identity));
         this.updateSpeaking();
@@ -210,6 +224,7 @@ class VoiceManager {
           const m = JSON.parse(new TextDecoder().decode(payload));
           if (m.t === 'sound') this.playSoundLocal(m.url, m.vol, p?.identity);
           if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm' || m.t === 'drawerase') && p) this.onDrawMessage(m, p.identity);
+          if (m.t === 'conn' && p) this.addConnLog({ id: p.identity, name: p.name, at: Date.now(), secs: m.secs, frozen: m.frozen, lost: !!m.lost });
           if (m.t === 'spk' && p) {
             this.spkCapable.add(p.identity);
             if (m.on) this.spk.set(p.identity, Date.now() + 1500); else this.spk.delete(p.identity);
@@ -217,19 +232,82 @@ class VoiceManager {
           }
         } catch { /* ignore */ }
       })
-      .on(RoomEvent.Reconnecting, () => { this.status = 'reconnecting'; e(); })
+      .on(RoomEvent.Reconnecting, () => { this.dropAt ??= Date.now(); this.status = 'reconnecting'; e(); })
       .on(RoomEvent.Reconnected, () => {
         this.status = 'connected';
         this.syncMicMute().catch((err) => console.warn('mic mute sync failed', err));
+        // The mic may have been restarted: listen to the new one, or the speaking light stays off until you rejoin.
+        const mic = this.micTrack();
+        if (mic) this.startLocalDetector(mic);
+        for (const p of room.remoteParticipants.values()) {
+          for (const pub of p.trackPublications.values()) this.autoSub(pub);
+          if (this.watching.has(p.identity)) this.watch(p.identity, true);
+        }
+        if (this.shareInfo) this.sendDrawPerm();
+        this.reportDrop();
         e();
       })
-      .on(RoomEvent.Disconnected, () => {
-        if (this.room === room) this.leave(true);
+      .on(RoomEvent.Disconnected, (reason) => {
+        if (this.room !== room) return;
+        const back = { channelId: this.channelId, serverId: this.serverId, away: this.inAway, watching: [...this.watching], sharing: !!this.shareInfo };
+        const dropAt = this.dropAt ?? Date.now();
+        this.leave(true).then(() => {
+          if (reason === DisconnectReason.DUPLICATE_IDENTITY) { this.error = 'You joined the call from another window or device.'; return this.emit(); }
+          if ([DisconnectReason.CLIENT_INITIATED, DisconnectReason.PARTICIPANT_REMOVED, DisconnectReason.ROOM_DELETED].includes(reason)) return;
+          this.dropAt = dropAt;
+          return this.autoRejoin(back);
+        });
       })
       .on(RoomEvent.MediaDevicesError, (err) => { this.error = 'Device error: ' + err.message; e(); });
   }
 
+  // The connection was lost for good (LiveKit gave up): get back into the same call and the same streams.
+  async autoRejoin(back) {
+    const token = this.rejoinToken;
+    for (const wait of [500, 2000, 5000, 10_000, 15_000, 30_000]) {
+      this.error = 'Connection lost. Getting you back into the call…';
+      this.emit();
+      await new Promise((r) => setTimeout(r, wait));
+      if (token !== this.rejoinToken) return;
+      await this.join(back.channelId, back.serverId, back.away, true);
+      if (token !== this.rejoinToken) return;
+      if (this.status !== 'connected') continue;
+      for (const uid of back.watching) this.watch(uid, true);
+      if (back.sharing) this.error = 'Your connection dropped and your stream stopped. Start it again.';
+      this.reportDrop(true);
+      return this.emit();
+    }
+    this.dropAt = null;
+    this.error = 'Connection lost. Join the call again.';
+    this.emit();
+  }
+
+  // Everyone in the call gets a note of whose connection dropped, so nobody has to guess which side it was.
+  reportDrop(lost = false) {
+    if (!this.dropAt || !this.local) return;
+    const secs = Math.max(1, Math.round((Date.now() - this.dropAt) / 1000));
+    const frozen = this.freeze && this.freeze.at > this.dropAt - 30_000 ? this.freeze.secs : 0;
+    this.dropAt = null;
+    this.addConnLog({ id: this.local.identity, name: this.local.name, at: Date.now(), secs, frozen, lost });
+    this.sendDrawMsg({ t: 'conn', secs, frozen, lost });
+  }
+
+  addConnLog(entry) {
+    if (!Number.isFinite(entry.secs)) return;
+    this.connLog = [{ ...entry, frozen: Number(entry.frozen) || 0 }, ...this.connLog].slice(0, 20);
+    localStorage.setItem(CONN_LOG_KEY, JSON.stringify(this.connLog));
+    this.emit();
+  }
+
   startPing() {
+    // A one-second timer that arrives seconds late means this computer froze (overloaded or asleep).
+    clearInterval(this.freezeTimer);
+    let last = Date.now();
+    this.freezeTimer = setInterval(() => {
+      const now = Date.now();
+      if (now - last > 4000) this.freeze = { at: now, secs: Math.round((now - last) / 1000) };
+      last = now;
+    }, 1000);
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
       const engine = this.room?.engine;
@@ -278,6 +356,7 @@ class VoiceManager {
         track.setAudioContext(this.procCtx ||= new AudioContext());
         this.micProcessor = new BlobMicProcessor(s);
         await track.setProcessor(this.micProcessor);
+        this.micProcessor.onRebuilt = () => this.startLocalDetector(track); // mic restarted (new device, reconnect)
         this.micMode = this.micProcessor.mode || 'processed';
       } catch (err) {
         console.warn('Audio processor failed, using raw microphone', err);
@@ -327,21 +406,27 @@ class VoiceManager {
   // ---------- Speaking indicator (green ring) ----------
   startLocalDetector(track) {
     this.stopDetector?.();
-    const mst = track.getProcessor?.()?.processedTrack || track.mediaStreamTrack;
+    const proc = track.getProcessor?.();
+    const mst = proc?.processedTrack || track.mediaStreamTrack;
+    let heard = false; // what the detector says, before looking at mute
+    const refresh = () => {
+      const on = heard && !track.isMuted && !this.muted && !this.deafened;
+      if (on) this.lastActivity = Date.now();
+      if (on === this.localSpeaking) return;
+      this.localSpeaking = on;
+      this.sendSpk();
+      this.updateSpeaking();
+    };
     try {
-      this.stopDetector = startSpeakingDetector(mst, (on) => {
-        on = on && !track.isMuted && !this.muted && !this.deafened;
-        if (on) this.lastActivity = Date.now();
-        if (on === this.localSpeaking) return;
-        this.localSpeaking = on;
-        this.sendSpk();
-        this.updateSpeaking();
-      }, { thresholdDb: () => this.settings.gateDb ?? -50, auto: () => this.settings.vadAuto !== false }); // same rule as Voice settings
+      this.stopDetector = startSpeakingDetector(mst, (on) => { heard = on; refresh(); }, {
+        gate: () => proc?.gateOpen,
+        thresholdDb: () => this.settings.gateDb ?? -50, auto: () => this.settings.vadAuto !== false }); // same rule as Voice settings
     } catch (err) { console.warn('speaking detector failed', err); }
     clearInterval(this.spkTimer);
     this.spkTimer = setInterval(() => {
-      if (this.localSpeaking && (this.muted || this.deafened || track.isMuted)) { this.localSpeaking = false; this.sendSpk(); }
-      else if (this.localSpeaking) this.sendSpk(); // refresh (so late joiners see it too)
+      const was = this.localSpeaking;
+      refresh(); // muting or unmuting in the middle of a word
+      if (was && this.localSpeaking) this.sendSpk(); // repeat (so late joiners see it too)
       const now = Date.now();
       for (const [id, exp] of this.spk) if (exp < now) this.spk.delete(id);
       this.updateSpeaking();
@@ -760,7 +845,9 @@ class VoiceManager {
     } catch { /* ignore */ }
   }
 
-  async leave(silent) {
+  async leave(silent, auto = false) {
+    if (!auto) { this.rejoinToken++; this.dropAt = null; }
+    clearInterval(this.freezeTimer);
     const room = this.room;
     const wasIn = !!this.channelId;
     this.room = null;
