@@ -113,7 +113,7 @@ function shownPresence(uid) {
 }
 const presenceMsg = (uid) => { const st = shownPresence(uid); return { t: 'presence', userId: uid, online: st !== 'offline', status: st }; };
 
-// ---------- AWAY channel: inactive people (10 min) are moved here automatically by their app ----------
+// ---------- AWAY channel: people join it by hand; they are muted and deafened there ----------
 try { db.exec('ALTER TABLE channels ADD COLUMN afk INTEGER NOT NULL DEFAULT 0'); } catch { /* exists */ }
 for (const { id } of db.prepare('SELECT id FROM servers').all()) {
   if (!db.prepare('SELECT 1 FROM channels WHERE server_id=? AND afk=1').get(id)) {

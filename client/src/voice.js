@@ -66,7 +66,6 @@ class VoiceManager {
   inAway = false; // currently in the AWAY channel (forced mute + deafen)
   micMode = null; // which processing the call mic really uses: deepfilter | rnnoise | rnnoise-fallback | browser | raw
   joinedAt = null; // when this call started (for the call timer)
-  lastActivity = Date.now(); // last time we talked or touched the app (for the AWAY channel)
   watching = new Set(); // userIds whose screens I'm watching
   rejoinToken = 0; // changes whenever the user joins or leaves by hand, which cancels an automatic rejoin
   connLog = loadConnLog(); // recent connection drops, mine and other people's: [{ id, name, at, secs, frozen, lost }]
@@ -151,7 +150,6 @@ class VoiceManager {
       this.status = 'connected';
       this.joinedAt = Date.now();
       if (isAway || wasAway) await this.setDeafened(this.deafened, true);
-      this.lastActivity = Date.now();
       this.playUiSound('join');
       this.pushState();
       this.emit();
@@ -411,7 +409,6 @@ class VoiceManager {
     let heard = false; // what the detector says, before looking at mute
     const refresh = () => {
       const on = heard && !track.isMuted && !this.muted && !this.deafened;
-      if (on) this.lastActivity = Date.now();
       if (on === this.localSpeaking) return;
       this.localSpeaking = on;
       this.sendSpk();
@@ -460,7 +457,6 @@ class VoiceManager {
   async setMuted(m) {
     if (!m && this.inAway) return; // stays muted while in AWAY
     this.muted = m;
-    this.lastActivity = Date.now();
     if (!m && this.deafened) this.setDeafened(false, true);
     const t = this.micTrack();
     if (!m && !t && this.room && this.status === 'connected') {

@@ -19,14 +19,6 @@ export default function App() {
   const [voiceStates, setVoiceStates] = useState({});
   const [updateReady, setUpdateReady] = useState(false);
 
-  // Any mouse/keyboard use of the app counts as activity (for the AWAY channel).
-  useEffect(() => {
-    let last = 0;
-    const bump = () => { const n = Date.now(); if (n - last > 5000) { last = n; voice.lastActivity = n; } };
-    const evs = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'];
-    evs.forEach((e) => window.addEventListener(e, bump, { passive: true }));
-    return () => evs.forEach((e) => window.removeEventListener(e, bump));
-  }, []);
   const [messages, setMessages] = useState({});
   const [typing, setTyping] = useState({});
   const [unread, setUnread] = useState(new Set());
@@ -108,19 +100,6 @@ export default function App() {
   }, [servers]);
   stateRef.current = { channelId, me: me?.id, myPresence };
 
-  // Inactive for 10 minutes in a call (not talking, not streaming, not using the app) -> move to AWAY, muted.
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (!voice.channelId || voice.status !== 'connected' || voice.screenStream) return;
-      if (Date.now() - voice.lastActivity < AWAY_AFTER_MS) return;
-      const srv = servers.find((s) => s.id === voice.serverId);
-      const away = srv?.channels.find((c) => c.afk);
-      if (!away || away.id === voice.channelId) return;
-      voice.join(away.id, srv.id, true).catch(() => {});
-    }, 15000);
-    return () => clearInterval(id);
-  }, [servers]);
-
   useEffect(() => { if (server) localStorage.setItem('blob_server', server.id); }, [server]);
 
   const selectChannel = (c) => {
@@ -200,7 +179,7 @@ export default function App() {
                     <div className={'channel' + (c.id === channelId ? ' active' : '') + (v.channelId === c.id ? ' connected' : '')}
                       onClick={() => joinVoice(c)}
                       onContextMenu={(e) => { e.preventDefault(); setCtx({ x: e.clientX, y: e.clientY, type: 'channel', channel: c }); }}
-                      title={c.afk ? 'People inactive for 10 minutes are moved here automatically' : undefined}>
+                      title={c.afk ? 'Join here when you step away: you are muted and deafened' : undefined}>
                       {c.afk ? <span className="ch-icon ch-away">💤</span> : <Icon name="speaker" size={20} className="ch-icon" />}
                       <span>{c.name}</span>
                     </div>
@@ -353,7 +332,6 @@ function ChannelGroup({ title, onAdd }) {
 }
 
 const PRESENCE_LABEL = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', invisible: 'Invisible' };
-const AWAY_AFTER_MS = 10 * 60 * 1000;
 
 // Shows what really processes your mic in this call, so a failure is never silent again.
 function MicModeBadge({ mode }) {
