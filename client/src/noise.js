@@ -17,6 +17,8 @@ const getDfModule = () => (dfModulePromise ||= (async () => {
 })().catch((e) => { dfModulePromise = null; throw e; }));
 export const preloadDeepFilter = () => getDfModule().catch(() => {});
 
+const AI_MAX_LOAD = 0.6; // share of real time the AI may use before we switch to the light one
+
 export class BlobMicProcessor {
   name = 'blob-mic';
   processedTrack = undefined;
@@ -49,7 +51,7 @@ export class BlobMicProcessor {
     let useRnnoise = s.noise === 'rnnoise';
     if (s.noise === 'deepfilter') {
       try {
-        const [wasmModule] = await Promise.all([getDfModule(), ctx.audioWorklet.addModule('/dfn/worklet.js')]);
+        const [wasmModule] = await Promise.all([getDfModule(), ctx.audioWorklet.addModule('/dfn/worklet.js?v=2')]);
         const dfn = new AudioWorkletNode(ctx, 'deepfilternet-processor', {
           numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit',
           processorOptions: { wasmModule, attenuationLimit: s.dfAtten ?? 60 },
@@ -60,6 +62,14 @@ export class BlobMicProcessor {
           dfn.port.onmessage = (e) => { if (e.data?.type?.startsWith('blob-')) { clearTimeout(timer); resolve(e.data); } };
         });
         if (status.type !== 'blob-ready') throw new Error('DeepFilterNet did not start: ' + (status.message || status.type));
+        // Too slow for two checks in a row (~6 s): this PC can't run the AI right now.
+        let slow = 0;
+        dfn.port.onmessage = (e) => {
+          if (e.data?.type !== 'blob-load') return;
+          this.aiLoad = e.data.load;
+          slow = e.data.load > AI_MAX_LOAD ? slow + 1 : 0;
+          if (slow === 2) this.onSlow?.();
+        };
         this.dfn = dfn;
         node.connect(dfn);
         node = dfn;

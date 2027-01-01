@@ -15,6 +15,7 @@ const defaults = {
   noiseV: 2,
   echo: true, agc: true,
   gateEnabled: false, gateDb: -50,
+  light: false, // light mode: lighter noise AI, no animations
   vadAuto: true, // automatic voice detection (noise-floor based)
   voiceOnly: true, // only transmit voice-like sound (cuts sniffs, breathing, wind)
   inputGain: 1,
@@ -67,6 +68,8 @@ class VoiceManager {
   micMode = null; // which processing the call mic really uses: deepfilter | rnnoise | rnnoise-fallback | browser | raw
   joinedAt = null; // when this call started (for the call timer)
   watching = new Set(); // userIds whose screens I'm watching
+  aiSlow = false; // the noise AI couldn't keep up on this PC, so the light one is used until the app restarts
+  cuts = new Map(); // userId -> voice quality counters (see checkVoices)
   rejoinToken = 0; // changes whenever the user joins or leaves by hand, which cancels an automatic rejoin
   connLog = loadConnLog(); // recent connection drops, mine and other people's: [{ id, name, at, secs, frozen, lost }]
   settings = loadSettings();
@@ -83,6 +86,7 @@ class VoiceManager {
   emit() { this.version++; for (const l of this.listeners) l(); }
 
   saveSettings(patch) {
+    if ('noise' in patch || 'light' in patch) this.aiSlow = false; // the user chose again: give the AI another chance
     this.settings = { ...this.settings, ...patch };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
     this.emit();
@@ -222,7 +226,7 @@ class VoiceManager {
           const m = JSON.parse(new TextDecoder().decode(payload));
           if (m.t === 'sound') this.playSoundLocal(m.url, m.vol, p?.identity);
           if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm' || m.t === 'drawerase') && p) this.onDrawMessage(m, p.identity);
-          if (m.t === 'conn' && p) this.addConnLog({ id: p.identity, name: p.name, at: Date.now(), secs: m.secs, frozen: m.frozen, lost: !!m.lost });
+          if (m.t === 'conn' && p) this.addConnLog({ id: p.identity, name: p.name, at: Date.now(), kind: m.kind === 'ai' ? 'ai' : undefined, secs: m.secs, frozen: m.frozen, lost: !!m.lost });
           if (m.t === 'spk' && p) {
             this.spkCapable.add(p.identity);
             if (m.on) this.spk.set(p.identity, Date.now() + 1500); else this.spk.delete(p.identity);
@@ -291,13 +295,36 @@ class VoiceManager {
   }
 
   addConnLog(entry) {
-    if (!Number.isFinite(entry.secs)) return;
+    if (!entry.kind && !Number.isFinite(entry.secs)) return;
     this.connLog = [{ ...entry, frozen: Number(entry.frozen) || 0 }, ...this.connLog].slice(0, 20);
     localStorage.setItem(CONN_LOG_KEY, JSON.stringify(this.connLog));
     this.emit();
   }
 
+  // Notes when someone's voice reaches me broken: pieces that were lost or came too late, which the browser had to
+  // invent. Looks at 15 s at a time, at most one note per person every 2 minutes.
+  async checkVoices() {
+    for (const p of this.room?.remoteParticipants.values() || []) {
+      const receiver = p.getTrackPublication(Track.Source.Microphone)?.track?.receiver;
+      if (!receiver) continue;
+      let now;
+      (await receiver.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') now = r; });
+      if (!now) continue;
+      const c = this.cuts.get(p.identity);
+      if (!c || c.from.id !== now.id || now.totalSamplesReceived < c.from.totalSamplesReceived) { this.cuts.set(p.identity, { from: now, noted: c?.noted || 0 }); continue; }
+      if (now.timestamp - c.from.timestamp < 15_000) continue;
+      const d = (k) => (now[k] || 0) - (c.from[k] || 0);
+      const cut = (d('concealedSamples') - d('silentConcealedSamples')) / Math.max(1, d('totalSamplesReceived'));
+      const lost = d('packetsLost') / Math.max(1, d('packetsLost') + d('packetsReceived'));
+      c.from = now;
+      if (cut < 0.03 || Date.now() - c.noted < 120_000) continue;
+      c.noted = Date.now();
+      this.addConnLog({ kind: 'cut', id: p.identity, name: p.name, at: Date.now(), cut: Math.min(100, Math.round(cut * 100)), lost: Math.round(Math.max(0, lost) * 100) });
+    }
+  }
+
   startPing() {
+    this.cuts.clear();
     // A one-second timer that arrives seconds late means this computer froze (overloaded or asleep).
     clearInterval(this.freezeTimer);
     let last = Date.now();
@@ -308,6 +335,7 @@ class VoiceManager {
     }, 1000);
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
+      this.checkVoices().catch(() => {});
       const engine = this.room?.engine;
       const pc = engine?.pcManager?.subscriber?.pc || engine?.pcManager?.publisher?.pc;
       if (!pc) return;
@@ -336,7 +364,8 @@ class VoiceManager {
   }
 
   async replaceMic(room) {
-    const s = this.settings;
+    const light = this.settings.light || this.aiSlow;
+    const s = light && this.settings.noise === 'deepfilter' ? { ...this.settings, noise: 'rnnoise' } : this.settings;
     const local = room.localParticipant; // not this.local: that changes when switching channels mid-way
     await this.removeMics(local);
     if (this.room !== room) return;
@@ -356,6 +385,13 @@ class VoiceManager {
         await track.setProcessor(this.micProcessor);
         this.micProcessor.onRebuilt = () => this.startLocalDetector(track); // mic restarted (new device, reconnect)
         this.micMode = this.micProcessor.mode || 'processed';
+        this.micProcessor.onSlow = () => {
+          if (this.aiSlow || this.room !== room) return;
+          this.aiSlow = true;
+          this.addConnLog({ kind: 'ai', id: local.identity, name: local.name, at: Date.now() });
+          this.sendDrawMsg({ t: 'conn', kind: 'ai' });
+          this.restartMic();
+        };
       } catch (err) {
         console.warn('Audio processor failed, using raw microphone', err);
         this.micProcessor = null;

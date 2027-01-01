@@ -11,6 +11,7 @@ applyAccent();
 document.querySelector('link[rel="icon"]')?.setAttribute('href', slimeLogo);
 import './styles.css';
 import './profile.css';
+import './calm';
 
 function Root() {
   const [authed, setAuthed] = useState(!!getToken());

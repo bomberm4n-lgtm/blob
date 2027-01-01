@@ -155,6 +155,12 @@ function PasswordForm() {
   );
 }
 
+function callProblem(c) {
+  if (c.kind === 'ai') return 'PC too busy for Blob AI Pro, switched to AI Lite';
+  if (c.kind === 'cut') return `voice reached you broken: ${c.cut}% missing (${c.lost}% of the packets lost, the rest came too late)`;
+  return `${c.lost ? 'lost the call and came back' : 'connection dropped'} (${c.secs} s)${c.frozen > 0 ? `, computer froze for ${c.frozen} s` : ''}`;
+}
+
 function VoiceTab() {
   const v = useVoice();
   const s = v.settings;
@@ -175,12 +181,12 @@ function VoiceTab() {
     if (!testing) return;
     let alive = true;
     let handle;
-    startMicTest(hearMe ? { ...s, echo: false } : s, { onLevels: (l) => alive && setLevels(l), monitor: hearMe, outputDevice: s.outputDevice })
+    startMicTest({ ...s, echo: s.echo && !hearMe, noise: s.light && s.noise === 'deepfilter' ? 'rnnoise' : s.noise }, { onLevels: (l) => alive && setLevels(l), monitor: hearMe, outputDevice: s.outputDevice })
       .then((h) => { if (alive) { handle = h; testRef.current = h; } else h.stop(); })
       .catch(() => setTesting(false));
     return () => { alive = false; handle?.stop(); testRef.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [testing, hearMe, s.inputDevice, s.noise, s.echo, s.agc, s.gateEnabled, gateDbSettled, s.dfAtten, s.voiceOnly, s.outputDevice]);
+  }, [testing, hearMe, s.inputDevice, s.noise, s.light, s.echo, s.agc, s.gateEnabled, gateDbSettled, s.dfAtten, s.voiceOnly, s.outputDevice]);
 
   const set = (patch, restart = true) => {
     voice.saveSettings(patch);
@@ -193,6 +199,7 @@ function VoiceTab() {
   return (
     <>
       <h2>Voice & video</h2>
+      <Toggle label="Light mode: for slow or busy PCs (lighter noise AI, no animations)" checked={!!s.light} onChange={(x) => set({ light: x })} />
       <div className="grid2">
         <label>Input device
           <select value={s.inputDevice} onChange={(e) => set({ inputDevice: e.target.value })}>
@@ -284,12 +291,12 @@ function VoiceTab() {
       </label>
 
       <div className="divider" />
-      <h3>Connection drops</h3>
-      <p className="muted small">Whose connection dropped during your calls. A frozen computer means it was too busy or asleep.</p>
-      {v.connLog.length === 0 && <p className="small">No drops so far.</p>}
+      <h3>Call problems</h3>
+      <p className="muted small">Dropped connections and broken voices in your calls, and whose they were. A frozen computer means it was too busy or asleep.</p>
+      {v.connLog.length === 0 && <p className="small">No problems so far.</p>}
       {v.connLog.map((c, i) => (
         <div key={c.at + '-' + i} className="small">
-          {new Date(c.at).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · <b>{c.name || 'Someone'}</b>: {c.lost ? 'lost the call and came back' : 'connection dropped'} ({c.secs} s){c.frozen > 0 && `, computer froze for ${c.frozen} s`}
+          {new Date(c.at).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · <b>{c.name || 'Someone'}</b>: {callProblem(c)}
         </div>
       ))}
     </>

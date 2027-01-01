@@ -26,6 +26,22 @@ const patches = [
     /if \(this\.#available\(this\.#writeOut, this\.#readOut\) >= WORKLET_QUANTUM\) \{/,
     'if (!this.#primed && this.#available(this.#writeOut, this.#readOut) >= 2 * this.#frameLength + WORKLET_QUANTUM) this.#primed = true;\n      if (this.#primed && this.#available(this.#writeOut, this.#readOut) >= WORKLET_QUANTUM) {',
   ],
+  // Lighter: after 1 s of near silence (muted, or a very quiet room: below -75 dB) skip the AI, the heaviest part of a call.
+  // Also report how much of the available time the AI takes: near 100% it can't keep up and the voice breaks.
+  [/#primed = false;/, '#primed = false;\n    #quiet = 0;\n    #spent = 0;\n    #count = 0;'],
+  [
+    /const processed = df_process_frame\(this\.#handle, this\.#temp\);/,
+    `let energy = 0;
+        for (let i = 0; i < this.#frameLength; i++) energy += this.#temp[i] * this.#temp[i];
+        this.#quiet = energy / this.#frameLength < 3e-8 ? this.#quiet + 1 : 0;
+        const t0 = Date.now();
+        const processed = this.#quiet > 100 ? this.#temp.fill(0) : df_process_frame(this.#handle, this.#temp);
+        this.#spent += Date.now() - t0;
+        if (++this.#count === 300) {
+          this.port.postMessage({ type: "blob-load", load: this.#spent / (300 * this.#frameLength / sampleRate * 1000) });
+          this.#spent = this.#count = 0;
+        }`,
+  ],
 ];
 for (const [a, b] of patches) {
   if (!a.test(worklet)) throw new Error('DeepFilterNet worklet changed, patch not applied');

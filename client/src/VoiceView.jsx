@@ -15,9 +15,14 @@ export function DrawLayer({ streamer, drawing, tool = 'pen', color, size, tileRe
   const toolRef = useRef(tool);
   toolRef.current = drawing ? tool : null;
   useEffect(() => {
-    let raf;
+    let raf, timer;
+    let dirty = true; // something is painted on the canvas
     const frame = () => {
       const c = cv.current;
+      const busy = (voice.strokesOf(streamer)?.size && !voice.drawnByCapture(streamer)) || (toolRef.current === 'eraser' && hover.current);
+      // Nothing to show: don't repaint on every screen refresh, just look again shortly.
+      if (!busy && !dirty) { timer = setTimeout(frame, 50); return; }
+      dirty = !!busy;
       if (c) {
         const dpr = window.devicePixelRatio || 1;
         const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
@@ -45,7 +50,7 @@ export function DrawLayer({ streamer, drawing, tool = 'pen', color, size, tileRe
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
   }, [streamer, tileRef]);
 
   const aspect = () => {

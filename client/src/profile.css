@@ -136,3 +136,7 @@
 @keyframes afx-twinkle { from { opacity: .4; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pcard *, .afx *, .afx::before { animation-play-state: paused !important; } }
 .profile-editor { max-height: 92vh; overflow-y: auto; }
+
+/* Blob in the background or in light mode (see calm.js): freeze the decorations. */
+.calm [class*="afx"], .calm [class*="afx"]::before, .calm [class*="afx"]::after,
+.calm [class*="th-"], .calm [class*="th-"]::before, .calm [class*="th-"]::after { animation-play-state: paused !important; }
