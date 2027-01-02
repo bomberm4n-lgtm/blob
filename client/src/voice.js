@@ -649,6 +649,15 @@ class VoiceManager {
     this.emit();
   }
 
+  // Called twice a second by calm.js, so it also catches streams that start while nobody is looking.
+  pauseVideo(paused) {
+    for (const p of this.room?.remoteParticipants.values() || []) {
+      for (const pub of p.trackPublications.values()) {
+        if (pub.kind === Track.Kind.Video && pub.isSubscribed && pub.isEnabled === paused) pub.setEnabled(!paused);
+      }
+    }
+  }
+
   // ---------- Screen share ----------
   async startScreenShare(opts) {
     if (!this.room) return;

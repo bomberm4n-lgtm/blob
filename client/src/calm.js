@@ -8,3 +8,16 @@ window.addEventListener('focus', update);
 window.addEventListener('blur', update);
 voice.subscribe(update);
 update();
+
+// Minimized: nobody is looking, so stop receiving and decoding other people's video (voices and stream sound go on).
+// The desktop app always says "visible", but a minimized window on Windows shrinks to a tiny bar (160x28).
+const nobodyLooking = () => document.hidden || (!!window.blobDesktop && window.outerHeight > 0 && window.outerHeight < 100);
+let hiddenSince = 0;
+const checkVideo = () => {
+  if (!nobodyLooking()) hiddenSince = 0;
+  else hiddenSince ||= Date.now();
+  voice.pauseVideo(hiddenSince > 0 && Date.now() - hiddenSince > 3000); // not for a quick peek at another window
+};
+setInterval(checkVideo, 500);
+for (const e of ['focus', 'resize']) window.addEventListener(e, checkVideo);
+document.addEventListener('visibilitychange', checkVideo);

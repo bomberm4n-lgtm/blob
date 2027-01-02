@@ -133,6 +133,15 @@ function VideoEl({ track, mirror, contain, onStats }) {
           s.limit = st?.qualityLimitationReason && st.qualityLimitationReason !== 'none' ? st.qualityLimitationReason : null;
           onStats(s);
         }).catch(() => onStats(s));
+      } else if (track?.receiver) {
+        // For the viewer: is this PC's graphics card decoding the video, or its CPU (much heavier)?
+        track.receiver.getStats().then((raw) => {
+          let v;
+          raw.forEach((x) => { if (x.type === 'inbound-rtp') v = x; });
+          if (v?.decoderImplementation && v.powerEfficientDecoder != null) s.gpu = !!v.powerEfficientDecoder;
+          s.codec = raw.get(v?.codecId)?.mimeType?.split('/')[1];
+          onStats(s);
+        }).catch(() => onStats(s));
       } else onStats(s);
     }, 1000);
     return () => clearInterval(id);
@@ -197,7 +206,7 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
       )}
       <div className="tile-name"><span className="live-badge">LIVE</span> {user?.username}{isLocal && ' (you)'}</div>
       {stats && stats.w > 0 && (
-        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
+        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{!isLocal && stats.codec && ` • ${stats.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
       )}
       <div className="tile-controls" onClick={(e) => e.stopPropagation()}>
         {!isLocal && (
