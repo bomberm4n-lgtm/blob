@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, connectSocket, setToken } from './api';
 import { voice } from './voice';
+import { causeText } from './health';
 import { Avatar, ContextMenu, Icon, Modal, Slider, Tooltip, useVoice } from './ui';
 import { slimeLogo } from './theme';
 import Chat from './Chat';
@@ -240,6 +241,7 @@ export default function App() {
                 <button className={'vp-btn' + (modal?.type === 'soundboard' ? ' on' : '')} onClick={() => setModal(modal?.type === 'soundboard' ? null : { type: 'soundboard' })}><Icon name="sb" /></button>
               </Tooltip>
             </div>
+            <VoiceHealth v={v} usersById={usersById} />
             {v.error && <div className="voice-error">{v.error}</div>}
           </div>
         )}
@@ -329,6 +331,26 @@ function ChannelGroup({ title, onAdd }) {
       <Tooltip text="Create channel"><button className="icon-btn tiny" onClick={onAdd}><Icon name="plus" size={18} /></button></Tooltip>
     </div>
   );
+}
+
+// Whose voice is cutting right now, and why.
+export function VoiceHealth({ v, usersById }) {
+  if (v.status !== 'connected' || !v.room?.remoteParticipants.size) return null;
+  const me = v.local?.identity;
+  const name = (id) => usersById[id]?.username || 'Someone';
+  const owner = (id) => (id === me ? 'your' : name(id) + "'s");
+  const issues = v.voiceIssues();
+  if (!issues.length) return <div className="voice-health ok">● Voices OK</div>;
+  return issues.map((x) => {
+    const cause = causeText(x.cause, owner);
+    return (
+      <div key={x.id + (x.warn ? 'w' : '')} className={'voice-health ' + (x.warn ? 'warn' : 'bad')}>
+        <b>{x.warn ? (x.id === me ? 'Your PC is overloaded' : name(x.id) + "'s PC is overloaded")
+          : x.id === me ? `Your voice is cutting for ${name(x.by)} (${x.pct}%)` : `${name(x.id)}'s voice is cutting (${x.pct}%)`}</b>
+        <span>{x.warn ? 'voice may start cutting' : cause}</span>
+      </div>
+    );
+  });
 }
 
 const PRESENCE_LABEL = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', invisible: 'Invisible' };

@@ -131,6 +131,12 @@ input[type=color] { width: 60px; height: 36px; border: 0; background: none; padd
 .vp-btn:hover { background: var(--bg-4); color: var(--text); }
 .vp-btn.on { background: var(--accent); color: var(--accent-text); }
 .voice-error { color: var(--red); font-size: 12px; padding: 6px 2px 0; }
+.voice-health { font-size: 12px; margin-top: 8px; padding: 6px 8px; border-radius: 6px; line-height: 1.35; }
+.voice-health b, .voice-health span { display: block; }
+.voice-health.ok { color: var(--text-2); padding: 0 2px; }
+.voice-health.ok::first-letter { color: var(--accent); }
+.voice-health.bad { background: rgba(237, 66, 69, .15); color: #ff9a9c; }
+.voice-health.warn { background: rgba(250, 168, 26, .13); color: #f5c469; }
 .voice-error.standalone { padding: 8px; background: #1a1b1e; }
 
 /* User panel */

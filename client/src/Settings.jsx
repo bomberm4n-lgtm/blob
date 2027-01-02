@@ -1,6 +1,7 @@
 import { useEffect, useState , useRef } from 'react';
 import { api } from './api';
 import { voice, SHARE_RESOLUTIONS } from './voice';
+import { causeText } from './health';
 import { startMicTest } from './noise';
 import { Avatar, Icon, Modal, Slider, useVoice } from './ui';
 import { AddSoundModal, EditSoundModal } from './SoundEditor';
@@ -157,7 +158,7 @@ function PasswordForm() {
 
 function callProblem(c) {
   if (c.kind === 'ai') return 'PC too busy for Blob AI Pro, switched to AI Lite';
-  if (c.kind === 'cut') return `voice reached you broken: ${c.cut}% missing (${c.lost}% of the packets lost, the rest came too late)`;
+  if (c.kind === 'cut') return `voice was cutting: ${c.cut}% missing. ${causeText(c.cause, (id) => (id === c.me ? 'your' : (c.name || 'their') + "'s"))}`;
   return `${c.lost ? 'lost the call and came back' : 'connection dropped'} (${c.secs} s)${c.frozen > 0 ? `, computer froze for ${c.frozen} s` : ''}`;
 }
 

@@ -4,6 +4,7 @@ import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
 import { preferHardwareH264 } from './hwCodec';
+import { PcWatch, findCause, cleanCause, CUT_MIN } from './health';
 import { STROKE_LIFE_MS, STROKE_WIDTH, strokeHit } from './draw';
 
 const SETTINGS_KEY = 'blob_settings';
@@ -70,6 +71,10 @@ class VoiceManager {
   watching = new Set(); // userIds whose screens I'm watching
   aiSlow = false; // the noise AI couldn't keep up on this PC, so the light one is used until the app restarts
   cuts = new Map(); // userId -> voice quality counters (see checkVoices)
+  pcWatch = new PcWatch();
+  myHealth = { pc: false, up: 0, rtt: 0, gap: 0 };
+  health = new Map(); // userId -> the same, as told by their Blob
+  cutting = new Map(); // userId -> { pct, cause, at } voices that are breaking up right now
   rejoinToken = 0; // changes whenever the user joins or leaves by hand, which cancels an automatic rejoin
   connLog = loadConnLog(); // recent connection drops, mine and other people's: [{ id, name, at, secs, frozen, lost }]
   settings = loadSettings();
@@ -227,6 +232,11 @@ class VoiceManager {
           if (m.t === 'sound') this.playSoundLocal(m.url, m.vol, p?.identity);
           if ((m.t === 'draw' || m.t === 'drawclear' || m.t === 'drawperm' || m.t === 'drawerase') && p) this.onDrawMessage(m, p.identity);
           if (m.t === 'conn' && p) this.addConnLog({ id: p.identity, name: p.name, at: Date.now(), kind: m.kind === 'ai' ? 'ai' : undefined, secs: m.secs, frozen: m.frozen, lost: !!m.lost });
+          if (m.t === 'health' && p) this.health.set(p.identity, { pc: !!m.pc, up: +m.up || 0, rtt: +m.rtt || 0, gap: +m.gap || 0, at: performance.now() });
+          if (m.t === 'hear' && p && m.who === this.local?.identity && Number.isFinite(m.pct)) {
+            this.cutting.set(m.who, { pct: Math.max(0, Math.min(100, Math.round(m.pct))), cause: cleanCause(m.cause), at: performance.now(), by: p.identity });
+            e();
+          }
           if (m.t === 'spk' && p) {
             this.spkCapable.add(p.identity);
             if (m.on) this.spk.set(p.identity, Date.now() + 1500); else this.spk.delete(p.identity);
@@ -301,30 +311,96 @@ class VoiceManager {
     this.emit();
   }
 
-  // Notes when someone's voice reaches me broken: pieces that were lost or came too late, which the browser had to
-  // invent. Looks at 15 s at a time, at most one note per person every 2 minutes.
+  // Every 3 s: how are my PC and my internet doing? The others need it to explain a broken voice.
+  async checkMyself() {
+    const now = performance.now();
+    const me = { pc: this.pcWatch.busy || this.aiSlow, up: 0, rtt: this.ping || 0, gap: 0 };
+    // Did my own audio engine fall behind? Then pieces of my voice never even left this PC.
+    const ctx = this.micProcessor?.ctx;
+    const t = this.audioClock;
+    if (ctx?.state === 'running') {
+      if (t?.ctx === ctx) me.gap = Math.max(0, Math.round(now - t.wall - (ctx.currentTime - t.audio) * 1000));
+      this.audioClock = { ctx, wall: now, audio: ctx.currentTime };
+    } else this.audioClock = null;
+    if (me.gap > 150) me.pc = true;
+    (await this.micTrack()?.sender?.getStats())?.forEach((r) => {
+      if (r.type !== 'remote-inbound-rtp') return;
+      if (r.fractionLost > 0) me.up = r.fractionLost;
+      if (r.roundTripTime > 0) me.rtt = Math.round(r.roundTripTime * 1000);
+    });
+    this.myHealth = me;
+    // Send on changes, and repeat now and then for people who just joined.
+    const key = [me.pc, me.up > 0.02, me.rtt > 250, me.gap > 150].join();
+    if (key !== this.healthSent?.key || now - this.healthSent.at > 9000) {
+      this.healthSent = { key, at: now };
+      this.sendDrawMsg({ t: 'health', pc: me.pc, up: +me.up.toFixed(3), rtt: me.rtt, gap: me.gap });
+    }
+  }
+
+  // What someone's Blob last said about their PC and internet (null: old version, or silent for too long).
+  healthOf(id) {
+    const h = this.health.get(id);
+    return h && performance.now() - h.at < 20_000 ? h : null;
+  }
+
+  // Is anyone's voice reaching me broken? Pieces that were lost or came too late had to be invented by the browser.
   async checkVoices() {
     for (const p of this.room?.remoteParticipants.values() || []) {
-      const receiver = p.getTrackPublication(Track.Source.Microphone)?.track?.receiver;
+      const pub = p.getTrackPublication(Track.Source.Microphone);
+      const receiver = pub?.track?.receiver;
       if (!receiver) continue;
       let now;
       (await receiver.getStats()).forEach((r) => { if (r.type === 'inbound-rtp') now = r; });
       if (!now) continue;
       const c = this.cuts.get(p.identity);
       if (!c || c.from.id !== now.id || now.totalSamplesReceived < c.from.totalSamplesReceived) { this.cuts.set(p.identity, { from: now, noted: c?.noted || 0 }); continue; }
-      if (now.timestamp - c.from.timestamp < 15_000) continue;
       const d = (k) => (now[k] || 0) - (c.from[k] || 0);
-      const cut = (d('concealedSamples') - d('silentConcealedSamples')) / Math.max(1, d('totalSamplesReceived'));
-      const lost = d('packetsLost') / Math.max(1, d('packetsLost') + d('packetsReceived'));
+      const them = this.healthOf(p.identity);
+      let cut = (d('concealedSamples') - d('silentConcealedSamples')) / Math.max(1, d('totalSamplesReceived'));
+      const lost = Math.max(0, d('packetsLost')) / Math.max(1, Math.max(0, d('packetsLost')) + d('packetsReceived'));
       c.from = now;
-      if (cut < 0.03 || Date.now() - c.noted < 120_000) continue;
+      if (them?.gap > 150 && !pub.isMuted && performance.now() - them.at < 3500) cut = Math.max(cut, them.gap / 3000);
+      if (cut < CUT_MIN) continue;
+      const pct = Math.min(100, Math.round(cut * 100));
+      const cause = findCause({ myId: this.local.identity, theirId: p.identity, me: this.myHealth, them, lost });
+      this.cutting.set(p.identity, { pct, cause, at: performance.now() });
+      this.sendDrawMsg({ t: 'hear', who: p.identity, pct, cause }); // so they know how they sound
+      if (Date.now() - c.noted < 120_000) continue;
       c.noted = Date.now();
-      this.addConnLog({ kind: 'cut', id: p.identity, name: p.name, at: Date.now(), cut: Math.min(100, Math.round(cut * 100)), lost: Math.round(Math.max(0, lost) * 100) });
+      this.addConnLog({ kind: 'cut', id: p.identity, name: p.name, at: Date.now(), cut: pct, lost: Math.round(lost * 100), cause, me: this.local.identity });
     }
+  }
+
+  // For the panel: voices cutting in the last 10 s (mine too, as others hear it), then PCs that are at their limit.
+  voiceIssues() {
+    const now = performance.now();
+    const list = [];
+    for (const [id, c] of this.cutting) {
+      if (now - c.at >= 10_000) { this.cutting.delete(id); continue; }
+      // A PC that just got overloaded breaks the voice a few seconds before it is reported as overloaded: look again.
+      if (c.cause.where === '?') {
+        const other = id === this.local?.identity ? c.by : id;
+        const again = findCause({ myId: this.local?.identity, theirId: other, me: this.myHealth, them: this.healthOf(other), lost: 0 });
+        if (again.where === 'pc') {
+          c.cause = again;
+          const note = this.connLog.find((x) => x.kind === 'cut' && x.id === id && Date.now() - x.at < 15_000);
+          if (note) { note.cause = again; localStorage.setItem(CONN_LOG_KEY, JSON.stringify(this.connLog)); }
+        }
+      }
+      list.push({ id, ...c });
+    }
+    const blamed = new Set(list.flatMap((x) => x.cause.who));
+    for (const id of [this.local?.identity, ...(this.room?.remoteParticipants.keys() || [])]) {
+      const h = id === this.local?.identity ? this.myHealth : this.healthOf(id);
+      if (h?.pc && !blamed.has(id)) list.push({ id, warn: true, cause: { where: 'pc', who: [id] } });
+    }
+    return list;
   }
 
   startPing() {
     this.cuts.clear();
+    this.pcWatch.start();
+    this.healthSent = this.audioClock = null;
     // A one-second timer that arrives seconds late means this computer froze (overloaded or asleep).
     clearInterval(this.freezeTimer);
     let last = Date.now();
@@ -335,7 +411,7 @@ class VoiceManager {
     }, 1000);
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
-      this.checkVoices().catch(() => {});
+      this.checkMyself().catch(() => {}).then(() => this.checkVoices()).catch(() => {});
       const engine = this.room?.engine;
       const pc = engine?.pcManager?.subscriber?.pc || engine?.pcManager?.publisher?.pc;
       if (!pc) return;
@@ -880,6 +956,10 @@ class VoiceManager {
   async leave(silent, auto = false) {
     if (!auto) { this.rejoinToken++; this.dropAt = null; }
     clearInterval(this.freezeTimer);
+    this.pcWatch.stop();
+    this.health.clear();
+    this.cutting.clear();
+    this.myHealth = { pc: false, up: 0, rtt: 0, gap: 0 };
     const room = this.room;
     const wasIn = !!this.channelId;
     this.room = null;
