@@ -31,7 +31,9 @@ app.commandLine.appendSwitch('enable-features', 'WebRtcAllowInputVolumeAdjustmen
 let win;
 let pendingSource = null; // { id, audio }
 let overlay = null; // drawing overlay over the shared screen
+let overlayHide = null;
 function closeOverlay() {
+  clearTimeout(overlayHide);
   if (overlay && !overlay.isDestroyed()) overlay.destroy();
   overlay = null;
 }
@@ -141,10 +143,20 @@ app.whenReady().then(() => {
     overlay.on('closed', () => { overlay = null; });
     await overlay.loadFile(path.join(__dirname, 'overlay.html'));
     overlay.setBounds(display.bounds);
-    overlay.showInactive();
+    return true; // stays hidden until someone draws (below)
+  });
+  // On screen only while there are strokes: an always-there transparent layer costs CPU/GPU and slows full-screen games.
+  ipcMain.handle('blob:overlay-draw', (_e, msg) => {
+    if (!overlay || overlay.isDestroyed()) return false;
+    overlay.webContents.send('blob:overlay-msg', msg);
+    if (msg?.t === 'draw') {
+      if (!overlay.isVisible()) overlay.showInactive();
+      clearTimeout(overlayHide);
+      // Strokes live 6 s after they end, and one being drawn keeps sending messages.
+      overlayHide = setTimeout(() => { if (overlay && !overlay.isDestroyed()) overlay.hide(); }, 8000);
+    }
     return true;
   });
-  ipcMain.handle('blob:overlay-draw', (_e, msg) => { overlay?.webContents.send('blob:overlay-msg', msg); return true; });
   ipcMain.handle('blob:overlay-close', () => { closeOverlay(); return true; });
   ipcMain.handle('blob:get-server', () => serverUrl);
   ipcMain.handle('blob:set-server', (_e, url) => {

@@ -63,7 +63,14 @@ window.blobOverlay.onMessage((m) => {
     if (Array.isArray(m.p)) s.pts.push(...m.p);
     if (m.end) s.end = Date.now();
   }
+  wake();
 });
+
+// Only paints while there is something to show: this covers the whole screen, on top of the streamer's game.
+let running = false;
+function wake() {
+  if (!running) { running = true; requestAnimationFrame(frame); }
+}
 
 function frame() {
   const dpr = window.devicePixelRatio || 1;
@@ -73,9 +80,8 @@ function frame() {
   const now = Date.now();
   for (const [id, s] of strokes) if (s.end && now - s.end > LIFE) strokes.delete(id);
   drawStrokes({ x: 0, y: 0, w, h }, [...strokes.values()], now);
-  requestAnimationFrame(frame);
+  if (strokes.size) requestAnimationFrame(frame); else running = false; // this last frame left it clean
 }
-requestAnimationFrame(frame);
 </script>
 </body>
 </html>
