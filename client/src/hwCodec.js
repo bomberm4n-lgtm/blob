@@ -23,3 +23,15 @@ export function preferHardwareH264(track) {
     return tr;
   };
 }
+
+// Can this PC decode a received video on its graphics card? (codec: the 'codec' entry of getStats)
+const known = new Map();
+export async function canDecodeOnGpu(codec, width, height) {
+  const contentType = codec.mimeType + (codec.sdpFmtpLine ? ';' + codec.sdpFmtpLine : '');
+  const key = contentType + width + 'x' + height;
+  if (!known.has(key)) {
+    const video = { contentType, width, height, bitrate: 8_000_000, framerate: 30 };
+    known.set(key, await navigator.mediaCapabilities.decodingInfo({ type: 'webrtc', video }).then((r) => r.supported && r.powerEfficient, () => false));
+  }
+  return known.get(key);
+}

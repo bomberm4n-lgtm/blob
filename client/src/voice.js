@@ -3,7 +3,7 @@ import { Room, RoomEvent, Track, createLocalAudioTrack, createLocalVideoTrack, V
 import { api } from './api';
 import { screenAudioExcludesBlob, noPcAudioReason } from './screenAudio';
 import { BlobMicProcessor, startSpeakingDetector, preloadDeepFilter } from './noise';
-import { preferHardwareH264 } from './hwCodec';
+import { preferHardwareH264, canDecodeOnGpu } from './hwCodec';
 import { PcWatch, findCause, cleanCause, CUT_MIN } from './health';
 import { STROKE_LIFE_MS, STROKE_WIDTH, strokeHit } from './draw';
 
@@ -69,6 +69,7 @@ class VoiceManager {
   micMode = null; // which processing the call mic really uses: deepfilter | rnnoise | rnnoise-fallback | browser | raw
   joinedAt = null; // when this call started (for the call timer)
   watching = new Set(); // userIds whose screens I'm watching
+  decoders = new Map(); // userId -> how their stream is being decoded here (see checkDecoders)
   showOwnStream = false; // my own stream's preview, only after I click to see it
   aiSlow = false; // the noise AI couldn't keep up on this PC, so the light one is used until the app restarts
   cuts = new Map(); // userId -> voice quality counters (see checkVoices)
@@ -372,6 +373,38 @@ class VoiceManager {
     }
   }
 
+  // When the PC is overloaded, or the graphics driver hiccups, Chromium moves a stream's decoding to the CPU and never
+  // moves it back, which makes an overloaded PC even slower. If this PC can do it on the graphics card, subscribe to the
+  // video again: that starts a new decoder. The sound of the stream is not touched.
+  async checkDecoders() {
+    for (const p of this.room?.remoteParticipants.values() || []) {
+      const pub = p.getTrackPublication(Track.Source.ScreenShare);
+      const receiver = pub?.isEnabled && pub.track?.receiver;
+      if (!receiver) continue;
+      const stats = await receiver.getStats();
+      let v;
+      stats.forEach((r) => { if (r.type === 'inbound-rtp') v = r; });
+      if (!v?.decoderImplementation || v.powerEfficientDecoder == null || !v.frameWidth) continue;
+      let d = this.decoders.get(p.identity);
+      if (!d) this.decoders.set(p.identity, (d = { bad: 0, good: 0, tries: 0, next: 0 }));
+      if (v.powerEfficientDecoder) {
+        d.bad = 0;
+        if (++d.good > 40) d.tries = 0; // fine for 2 minutes
+        continue;
+      }
+      d.good = 0;
+      const codec = stats.get(v.codecId);
+      if (!codec || !(await canDecodeOnGpu(codec, v.frameWidth, v.frameHeight))) continue;
+      if (++d.bad < 2 || performance.now() < d.next) continue;
+      d.bad = 0;
+      d.next = performance.now() + [20_000, 60_000, 300_000][Math.min(d.tries++, 2)]; // it blinks for a moment, so don't insist
+      console.warn('[watch] stream fell back to the CPU, restarting its decoder');
+      pub.setSubscribed(false);
+      await new Promise((r) => setTimeout(r, 400));
+      if (this.watching.has(p.identity)) pub.setSubscribed(true);
+    }
+  }
+
   // For the panel: voices cutting in the last 10 s (mine too, as others hear it), then PCs that are at their limit.
   voiceIssues() {
     const now = performance.now();
@@ -400,6 +433,7 @@ class VoiceManager {
 
   startPing() {
     this.cuts.clear();
+    this.decoders.clear();
     this.pcWatch.start();
     this.healthSent = this.audioClock = null;
     // A one-second timer that arrives seconds late means this computer froze (overloaded or asleep).
@@ -413,6 +447,7 @@ class VoiceManager {
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
       this.checkMyself().catch(() => {}).then(() => this.checkVoices()).catch(() => {});
+      this.checkDecoders().catch(() => {});
       const engine = this.room?.engine;
       const pc = engine?.pcManager?.subscriber?.pc || engine?.pcManager?.publisher?.pc;
       if (!pc) return;

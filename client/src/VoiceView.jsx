@@ -222,7 +222,7 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
       )}
       <div className="tile-name"><span className="live-badge">LIVE</span> {user?.username}{isLocal && ' (you)'}</div>
       {stats && stats.w > 0 && (
-        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{!isLocal && stats.codec && ` • ${stats.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
+        <div className="stream-stats">{stats.w}×{stats.h}{stats.fps != null && ` • ${stats.fps} fps`}{stats.mbps != null && ` • ${stats.mbps} Mbps`}{isLocal && v.shareInfo && ` (max ${v.shareInfo.bitrate}) • ${v.shareInfo.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (GPU)' : ' (CPU)'}`}{!isLocal && stats.codec && ` • ${stats.codec.toUpperCase()}${stats.gpu == null ? '' : stats.gpu ? ' (your GPU)' : ' (your CPU)'}`}{stats.limit && ` • limited by ${stats.limit === 'cpu' ? 'CPU' : stats.limit === 'bandwidth' ? 'network' : stats.limit}`}</div>
       )}
       <div className="tile-controls" onClick={(e) => e.stopPropagation()}>
         {!isLocal && (
