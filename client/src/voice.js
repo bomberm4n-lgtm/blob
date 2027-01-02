@@ -69,6 +69,7 @@ class VoiceManager {
   micMode = null; // which processing the call mic really uses: deepfilter | rnnoise | rnnoise-fallback | browser | raw
   joinedAt = null; // when this call started (for the call timer)
   watching = new Set(); // userIds whose screens I'm watching
+  showOwnStream = false; // my own stream's preview, only after I click to see it
   aiSlow = false; // the noise AI couldn't keep up on this PC, so the light one is used until the app restarts
   cuts = new Map(); // userId -> voice quality counters (see checkVoices)
   pcWatch = new PcWatch();
@@ -658,6 +659,11 @@ class VoiceManager {
     }
   }
 
+  setShowOwnStream(on) {
+    this.showOwnStream = on;
+    this.emit();
+  }
+
   // ---------- Screen share ----------
   async startScreenShare(opts) {
     if (!this.room) return;
@@ -703,6 +709,7 @@ class VoiceManager {
       await this.local.publishTrack(at, { source: Track.Source.ScreenShareAudio, dtx: false, red: false, audioPreset: { maxBitrate: 192000 }, forceStereo: true });
     }
     this.screenStream = stream;
+    this.showOwnStream = false;
     this.shareInfo = { ...o, actualW: vt.getSettings().width, actualH: vt.getSettings().height };
     this.sendDrawPerm();
     // Desktop app sharing a whole screen: show viewers' drawings on top of that real screen.

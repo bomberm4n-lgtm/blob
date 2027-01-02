@@ -179,6 +179,22 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
     );
   }
 
+  // My own stream: no preview unless I ask for it (it also saves drawing my whole screen a second time).
+  if (isLocal && !v.showOwnStream) {
+    return (
+      <div className="tile stream-tile not-watching" onClick={onFocus}>
+        <div className="stream-preview-bg" style={{ background: user?.color }} />
+        <div className="tile-center">
+          <span className="live-badge big">LIVE</span>
+          <span>You're streaming</span>
+          <button className="btn primary" onClick={(e) => { e.stopPropagation(); voice.setShowOwnStream(true); }}><Icon name="eye" size={18} /> Show my stream</button>
+          <button className="btn small" onClick={(e) => { e.stopPropagation(); voice.stopScreenShare(); }}><Icon name="stop" size={16} /> Stop streaming</button>
+        </div>
+        <div className="tile-name"><Icon name="screen" size={14} /> {user?.username} (you)</div>
+      </div>
+    );
+  }
+
   return (
     <div ref={ref} className={'tile stream-tile' + (focused ? ' focused' : '')} onDoubleClick={fullscreen} onClick={onFocus}>
       {track ? <VideoEl track={track} contain onStats={setStats} /> : <div className="tile-center muted">Loading stream…</div>}
@@ -227,6 +243,7 @@ export function StreamTile({ p, user, isLocal, watching, focused, onFocus }) {
           </Tooltip>
         )}
         {!isLocal && <Tooltip text="Stop watching"><button className="icon-btn" onClick={() => voice.watch(id, false)}><Icon name="close" /></button></Tooltip>}
+        {isLocal && <Tooltip text="Hide my stream"><button className="icon-btn" onClick={() => voice.setShowOwnStream(false)}><Icon name="close" /></button></Tooltip>}
         {isLocal && <Tooltip text="Stop streaming"><button className="icon-btn red" onClick={() => voice.stopScreenShare()}><Icon name="stop" /></button></Tooltip>}
         <Tooltip text="Fullscreen"><button className="icon-btn" onClick={fullscreen}><Icon name="full" /></button></Tooltip>
       </div>

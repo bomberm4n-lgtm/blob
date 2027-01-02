@@ -1,7 +1,7 @@
 {
   "name": "blob",
   "productName": "Blob",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Blob - voice, chat and screen sharing with friends",
   "main": "main.js",
   "author": "Blob",
@@ -16,6 +16,7 @@
     "icon": "icon.png",
     "files": [
       "main.js",
+      "covered.js",
       "preload.js",
       "connect.html",
       "icon.png",

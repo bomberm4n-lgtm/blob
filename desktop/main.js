@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, desktopCapturer, session, shell, Menu, dial
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
+const { watchCovered } = require('./covered');
 
 const cfgPath = path.join(app.getPath('userData'), 'blob-config.json');
 const readCfg = () => { try { return JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch { return {}; } };
@@ -50,6 +51,7 @@ function createWindow() {
     },
   });
   Menu.setApplicationMenu(null);
+  watchCovered(win);
   // Open maximized so the intro and the app use the whole screen.
   win.once('ready-to-show', () => { win.maximize(); win.show(); });
   setTimeout(() => { if (win && !win.isVisible()) { win.maximize(); win.show(); } }, 3000);
